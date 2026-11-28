@@ -2381,6 +2381,12 @@ pub fn scan_wifi_json(udid: Option<&str>, timeout_ms: u64) -> String {
                 "iPhone did not respond on LAN yet. Ensure Wi-Fi is active and iPhone is unlocked.".to_string(),
             )
         }
+    } else if target_udid.is_none() {
+        // Wi-Fi mirroring needs a RemotePairing record, which only a USB session can create.
+        (
+            "iPhone belum dipasangkan dengan PC ini. Colok iPhone via USB sekali, ketuk Percayai, lalu klik Atur Wi-Fi. Setelah itu kabel boleh dicabut.".to_string(),
+            "This iPhone is not paired with this PC yet. Connect it via USB once, tap Trust, then click Set Up Wi-Fi. After that you can unplug the cable.".to_string(),
+        )
     } else {
         (
             "iPhone belum ditemukan di jaringan lokal. Pastikan PC & iPhone berada di Wi-Fi yang sama.".to_string(),
@@ -2695,6 +2701,26 @@ mod tests {
             true,
         ));
         let _ = fake_handle.join();
+    }
+
+    #[test]
+    fn scan_without_pairing_record_asks_for_usb_pairing_first() {
+        let _guard = MOCK_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp_root = std::env::temp_dir().join(format!("iphone_link_unpaired_scan_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_root);
+        fs::create_dir_all(&tmp_root).unwrap();
+        std::env::set_var("IPHONE_LINK_WIFI_STATE_PATH", tmp_root.join("wifi_state.json"));
+        std::env::set_var("IPHONE_LINK_PAIRING_DIR", tmp_root.join("pairing"));
+        crate::connection::set_loopback_only_test_mode(true);
+
+        let out: serde_json::Value = serde_json::from_str(&scan_wifi_json(None, 250)).unwrap();
+
+        crate::connection::set_loopback_only_test_mode(false);
+        std::env::remove_var("IPHONE_LINK_WIFI_STATE_PATH");
+        std::env::remove_var("IPHONE_LINK_PAIRING_DIR");
+        let _ = fs::remove_dir_all(&tmp_root);
+        assert_eq!(out["found"], false);
+        assert!(out["message_en"].as_str().unwrap().contains("via USB once"), "{out}");
     }
 
     #[test]

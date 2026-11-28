@@ -3172,6 +3172,20 @@ fn parse_start_mirror_outcome(resp: &str, lang_en: bool) -> Result<(String, Stri
     parse_start_mirror_outcome_ex(resp, lang_en).map(|(ph, stg, _)| (ph, stg))
 }
 
+/// The localized reason from a `/api/wifi/scan` response that found nothing, so the UI can say
+/// why (e.g. "pair over USB first") instead of a generic "not detected".
+fn wifi_scan_failure_message(scan_resp: &str, lang_en: bool) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(scan_resp).ok()?;
+    if v.get("found").and_then(|f| f.as_bool()) != Some(false) {
+        return None;
+    }
+    v.get(if lang_en { "message_en" } else { "message_id" })
+        .and_then(|m| m.as_str())
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_string)
+}
+
 fn resolve_udid_and_start_mirror_v2(
     state: &Arc<Mutex<server_v4::AppState>>,
     web_dir: &Path,
@@ -3183,6 +3197,7 @@ fn resolve_udid_and_start_mirror_v2(
     let mut udid = initial_udid.trim().to_string();
     let tr = if transport.eq_ignore_ascii_case("usb") { "usb" } else { "wifi" };
     let mode = if stream_mode.eq_ignore_ascii_case("airplay") { "airplay" } else { "auto" };
+    let mut wifi_scan_msg: Option<String> = None;
 
     if udid.is_empty() {
         let status_body = inprocess_api(state, web_dir, "GET", "/api/status", "");
@@ -3194,7 +3209,10 @@ fn resolve_udid_and_start_mirror_v2(
         }
         if udid.is_empty() {
             if tr == "wifi" {
-                let _ = inprocess_api(state, web_dir, "POST", "/api/wifi/scan", "{}");
+                wifi_scan_msg = wifi_scan_failure_message(
+                    &inprocess_api(state, web_dir, "POST", "/api/wifi/scan", "{}"),
+                    lang_en,
+                );
             } else {
                 let _ = inprocess_api(state, web_dir, "GET", "/api/status/refresh?force=1", "");
             }
@@ -3207,6 +3225,9 @@ fn resolve_udid_and_start_mirror_v2(
     }
 
     if udid.is_empty() && mode != "airplay" {
+        if let Some(msg) = wifi_scan_msg {
+            return StartMirrorOutcome::Error(msg);
+        }
         return StartMirrorOutcome::Error(if lang_en {
             "No iPhone selected or detected yet. Plug in USB or tap Pindai Wi-Fi first.".to_string()
         } else {
@@ -7284,14 +7305,16 @@ pub fn run_native_ui(
             let wd_t = wd_c.clone();
             let ui_w2 = ui_weak.clone();
             std::thread::spawn(move || {
-                let _ = inprocess_api(&st_t, &wd_t, "POST", "/api/wifi/scan", "{}");
+                let scan_resp = inprocess_api(&st_t, &wd_t, "POST", "/api/wifi/scan", "{}");
                 let resp = inprocess_api(&st_t, &wd_t, "GET", "/api/status", "");
                 if let Ok(sv) = serde_json::from_str(&resp) {
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(u) = ui_w2.upgrade() {
                             let sum = parse_launchpad_from_status(&sv, u.get_lang_en());
                             u.set_devices(ModelRc::new(VecModel::from(sum.cards)));
-                            u.set_wifi_status_text(SharedString::from(sum.wifi_text));
+                            let wifi_text = wifi_scan_failure_message(&scan_resp, u.get_lang_en())
+                                .unwrap_or(sum.wifi_text);
+                            u.set_wifi_status_text(SharedString::from(wifi_text));
                             u.set_device_model_name(SharedString::from(sum.model_name));
                             u.set_device_title(SharedString::from(sum.hero_title));
                             u.set_device_pill_title(SharedString::from(sum.pill_title));
@@ -10986,6 +11009,16 @@ pub fn run_native_ui_selftest() -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wifi_scan_failure_message_only_for_unfound_scans() {
+        let miss = r#"{"ok":true,"found":false,"message_id":"Pasangkan via USB","message_en":"Pair via USB"}"#;
+        assert_eq!(wifi_scan_failure_message(miss, true).as_deref(), Some("Pair via USB"));
+        assert_eq!(wifi_scan_failure_message(miss, false).as_deref(), Some("Pasangkan via USB"));
+        let hit = r#"{"ok":true,"found":true,"message_en":"Found"}"#;
+        assert_eq!(wifi_scan_failure_message(hit, true), None);
+        assert_eq!(wifi_scan_failure_message("not json", true), None);
+    }
+
     use super::*;
 
     #[test]
