@@ -61,7 +61,7 @@ fn bind_tcp_reuseaddr(port: u16) -> io::Result<TcpListener> {
         sin_zero: [u8; 8],
     }
 
-    #[link(name = "ws2_32")]
+    #[cfg_attr(windows, link(name = "ws2_32"))]
     extern "system" {
         fn socket(af: i32, kind: i32, protocol: i32) -> usize;
         fn setsockopt(s: usize, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32;
@@ -703,7 +703,7 @@ fn dispatch_rtsp(
             // iOS frequently sends TEARDOWN for audio (type=96) during first-click startup while
             // keeping mirror video (type=110), eventPort, timingPort, and RTSP alive!
             inc_trace_teardown();
-            let parsed_dict = plist::from_bytes(&req.body)
+            let parsed_dict = crate::plist_ext::from_bytes(&req.body)
                 .ok()
                 .and_then(|v| v.as_dictionary().cloned());
             let td_keys = parsed_dict
@@ -767,7 +767,7 @@ fn handle_setup(
     sink: &Arc<dyn AirPlaySink>,
     sess: &mut RtspSession,
 ) -> RtspResponse {
-    let val = match plist::from_bytes(body) {
+    let val = match crate::plist_ext::from_bytes(body) {
         Ok(v) => v,
         Err(_) => {
             record_airplay_trace("setup_parse_err", format!("bplist_len={}", body.len()));
@@ -969,7 +969,7 @@ fn handle_setup(
         }
     }
 
-    let bp = plist::to_bytes_bplist00(&Value::Dictionary(resp)).unwrap_or_default();
+    let bp = crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(resp)).unwrap_or_default();
     RtspResponse::ok().bplist(bp)
 }
 

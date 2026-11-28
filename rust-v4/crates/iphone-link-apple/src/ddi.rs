@@ -74,26 +74,15 @@ pub fn cache_dir(kind: Kind) -> Result<PathBuf, String> {
             return Ok(PathBuf::from(s.trim()).join(kind.folder()));
         }
     }
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        return Ok(PathBuf::from(local)
-            .join("iPhoneLink")
-            .join("ddi")
-            .join(kind.folder()));
+    if let Some(data) = crate::app_paths::unified_localappdata_dir() {
+        return Ok(data.join("ddi").join(kind.folder()));
     }
-    if let Some(home) = std::env::var_os("USERPROFILE") {
-        return Ok(PathBuf::from(home)
-            .join("AppData")
-            .join("Local")
-            .join("iPhoneLink")
-            .join("ddi")
-            .join(kind.folder()));
-    }
-    Err("LOCALAPPDATA / USERPROFILE tidak tersedia untuk menyimpan cache DDI.".into())
+    Err("Folder data pengguna (LOCALAPPDATA / HOME) tidak tersedia untuk menyimpan cache DDI.".into())
 }
 
 /// Candidate directories checked for DDI assets in strict priority order (first match wins):
 /// 1. `IPHONE_LINK_DDI_DIR` override (`<dir>/<folder>` and `<dir>`)
-/// 2. `%LOCALAPPDATA%\iPhoneLink\ddi\<folder>` (neutral permanent cache)
+/// 2. `<user data dir>/ddi/<folder>` (`%LOCALAPPDATA%\iPhoneLink`, or `~/.local/share/iphone-link`)
 /// 3. `%USERPROFILE%\.pymobiledevice3\<folder>` (read-only fallback if user already has it)
 pub fn search_dirs(kind: Kind) -> Vec<PathBuf> {
     let mut dirs = Vec::new();
@@ -113,15 +102,10 @@ pub fn search_dirs(kind: Kind) -> Vec<PathBuf> {
     };
 
     if !has_override {
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            dirs.push(
-                PathBuf::from(local)
-                    .join("iPhoneLink")
-                    .join("ddi")
-                    .join(kind.folder()),
-            );
+        if let Some(data) = crate::app_paths::unified_localappdata_dir() {
+            dirs.push(data.join("ddi").join(kind.folder()));
         }
-        if let Some(home) = std::env::var_os("USERPROFILE") {
+        if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
             dirs.push(
                 PathBuf::from(home)
                     .join(".pymobiledevice3")
@@ -144,7 +128,7 @@ pub fn is_valid_ddi_dir(kind: Kind, dir: &Path) -> bool {
     if !kind.files().iter().all(|f| is_non_empty_file(&dir.join(f))) {
         return false;
     }
-    plist::from_file(dir.join("BuildManifest.plist"))
+    plist::Value::from_file(dir.join("BuildManifest.plist"))
         .ok()
         .and_then(|v| v.into_dictionary())
         .is_some()
@@ -179,7 +163,7 @@ pub fn ddi_base_url() -> String {
 /// - If already present in `search_dirs(kind)` (valid `BuildManifest.plist` + non-empty assets),
 ///   returns that directory immediately without any network activity.
 /// - Otherwise downloads missing/invalid files atomically (`.part` -> `fs::rename`) via pure
-///   Win32 WinHTTP (`winhttp.dll`) into `cache_dir(kind)` (`%LOCALAPPDATA%\iPhoneLink\ddi\<folder>`).
+///   `http_client` (rustls) into `cache_dir(kind)` (`%LOCALAPPDATA%\iPhoneLink\ddi\<folder>`).
 /// - Progress callback receives `(percent: 10..=70, status_text)`.
 /// - On failure (e.g., offline), leaves zero `.part` files behind and returns a clear bilingual error.
 pub fn ensure_ddi_files_downloaded<F>(kind: Kind, mut on_progress: F) -> Result<PathBuf, String>
@@ -208,7 +192,7 @@ where
         let dest = target_dir.join(filename);
         let already_ok = if *filename == "BuildManifest.plist" {
             is_non_empty_file(&dest)
-                && plist::from_file(&dest)
+                && plist::Value::from_file(&dest)
                     .ok()
                     .and_then(|v| v.into_dictionary())
                     .is_some()
@@ -238,7 +222,7 @@ where
         );
 
         let mut last_reported_bytes: u64 = 0;
-        let dl_res = crate::win_http::http_download_to_file_atomic(
+        let dl_res = crate::http_client::http_download_to_file_atomic(
             &url,
             &dest,
             45_000,
@@ -280,7 +264,7 @@ where
         }
 
         if *filename == "BuildManifest.plist" {
-            let valid_manifest = plist::from_file(&dest)
+            let valid_manifest = plist::Value::from_file(&dest)
                 .ok()
                 .and_then(|v| v.into_dictionary())
                 .is_some();

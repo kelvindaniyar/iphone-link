@@ -1139,7 +1139,7 @@ mod winrt_com {
         data4: [0x99, 0x40, 0x69, 0x91, 0x20, 0xD4, 0x28, 0xA8],
     };
 
-    #[link(name = "kernel32")]
+    #[cfg_attr(windows, link(name = "kernel32"))]
     extern "system" {
         fn LoadLibraryA(lp_lib_file_name: *const u8) -> *mut c_void;
         fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const i8) -> *mut c_void;
@@ -4686,7 +4686,7 @@ pub fn process_ocr_batch_results(batch_texts: &[String]) -> (Option<String>, boo
 const CF_UNICODETEXT: u32 = 13;
 const GMEM_MOVEABLE: u32 = 0x0002;
 
-#[link(name = "user32")]
+#[cfg_attr(windows, link(name = "user32"))]
 extern "system" {
     fn GetClipboardSequenceNumber() -> u32;
     fn OpenClipboard(hwnd: *mut c_void) -> i32;
@@ -4696,7 +4696,7 @@ extern "system" {
     fn SetClipboardData(format: u32, hmem: *mut c_void) -> *mut c_void;
 }
 
-#[link(name = "kernel32")]
+#[cfg_attr(windows, link(name = "kernel32"))]
 extern "system" {
     fn GlobalAlloc(flags: u32, bytes: usize) -> *mut c_void;
     fn GlobalLock(hmem: *mut c_void) -> *mut c_void;
@@ -6326,6 +6326,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "WinRT OCR, Windows-only")]
     fn test_tahap229_inprocess_winrt_com_probe_and_json_batch() {
         let _g = OCR_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         clear_copy_cache();

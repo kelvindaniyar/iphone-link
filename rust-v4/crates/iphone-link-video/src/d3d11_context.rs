@@ -289,14 +289,14 @@ type FnMFTEnumEx = unsafe extern "system" fn(
     *mut u32,
 ) -> i32;
 
-#[link(name = "kernel32")]
+#[cfg_attr(windows, link(name = "kernel32"))]
 extern "system" {
     fn LoadLibraryW(lpLibFileName: *const u16) -> *mut c_void;
     fn GetProcAddress(hModule: *mut c_void, lpProcName: *const u8) -> *const c_void;
     fn FreeLibrary(hLibModule: *mut c_void) -> i32;
 }
 
-#[link(name = "ole32")]
+#[cfg_attr(windows, link(name = "ole32"))]
 extern "system" {
     fn CoInitializeEx(pvReserved: *mut c_void, dwCoInit: u32) -> i32;
     fn CoTaskMemFree(pv: *mut c_void);
@@ -2320,6 +2320,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_d3d11_hardware_probe() {
         let res = probe_d3d11_hardware_device();
         assert!(res.is_ok(), "Probe failed: {:?}", res.err());
@@ -2337,6 +2338,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap233_delay_load_mfplat_windows_n_safe_and_6slot_wraparound() {
         let present = probe_mfplat_delay_load(false);
         assert!(present.mfplat_loaded);
@@ -2433,6 +2435,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap262_live_d3d11_gpu_persistent_and_vram_ring_reallocation_zero_leak() {
         let gpu = Arc::new(LiveD3d11Gpu::new().expect("LiveD3d11Gpu must initialize on Windows"));
         assert!(gpu.is_multithread_protected(), "ID3D10Multithread must be enabled");

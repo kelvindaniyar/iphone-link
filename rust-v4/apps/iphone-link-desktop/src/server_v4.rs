@@ -80,7 +80,7 @@ pub static LATEST_SHORTCUT_URL_CACHE: Mutex<(String, u64)> = Mutex::new((String:
 pub static DEBUG_METRICS_HISTORY: Mutex<Vec<String>> = Mutex::new(Vec::new());
 pub const STANDALONE_INPROCESS_ONLY: bool = true;
 pub const INPROCESS_ROUTE_COUNT: usize = 50;
-pub const APP_VERSION_V5: &str = "5.0.2";
+pub const APP_VERSION_V5: &str = "5.1.0";
 pub const APP_EDITION_V5: &str = "100% Pure Native Rust (Zero Python & Zero PowerShell)";
 
 // Compile-time Zero-I/O Embedded Web & Icon Assets (Tahap 232)
@@ -4002,8 +4002,8 @@ pub const V4_BRIDGE_JS: &str = r#"/* v4_bridge.js - Native Rust IPC Shim for pyw
     function syncVersionLabels() {
         try {
             var updVer = document.getElementById('update-current-version');
-            if (updVer && updVer.textContent.trim() !== 'iPhone Link v5.0.2') {
-                updVer.textContent = 'iPhone Link v5.0.2';
+            if (updVer && updVer.textContent.trim() !== 'iPhone Link v5.1.0') {
+                updVer.textContent = 'iPhone Link v5.1.0';
             }
             var credName = document.querySelector('.credit-app-name');
             if (credName && credName.textContent.trim() !== 'iPhone Link v5.0') {
@@ -4051,7 +4051,7 @@ pub const V4_BRIDGE_JS: &str = r#"/* v4_bridge.js - Native Rust IPC Shim for pyw
                     '  <p data-i18n="updater.info"></p>',
                     '</div>',
                     '<div class="update-card-body" id="update-card-body">',
-                    '  <div class="update-version-label" id="update-current-version">iPhone Link v5.0.2</div>',
+                    '  <div class="update-version-label" id="update-current-version">iPhone Link v5.1.0</div>',
                     '  <div class="update-row">',
                     '    <span class="update-row-label" data-i18n="updater.auto_check">' + (isEn ? 'Check automatically on startup' : 'Cek pembaruan otomatis saat dibuka') + '</span>',
                     '    <button type="button" class="toggle-switch is-active" id="toggle-auto-update-check" role="switch" aria-checked="true" aria-label="Auto check updates"><span class="toggle-switch-thumb"></span></button>',
@@ -6517,7 +6517,7 @@ fn extract_crop_object_slice(raw: &str) -> Option<&str> {
 fn format_user_settings_json(st: &AppState, folder_id: &str, has_file: bool, unlock_pin: &str) -> String {
     let bt_on = st.bluetooth_a2dp || st.audio_routing == "bluetooth";
     format!(
-        r#"{{"isFreshFolder":false,"folderInstanceId":"{}","hasUserSettingsFile":{},"unlockPin":"{}","lastSelectedUdid":"{}","crop":{{"top":{},"bottom":{},"left":{},"right":{}}},"fitMode":"{}","theme":"{}","transport":"{}","audioOut":"{}","audioTarget":"{}","audioSinkEnabled":{},"bluetoothA2dp":{},"audioVolume":{},"pcVolume":{},"audioMuted":{},"pcMuted":{},"audioBufferPreset":"{}","audioBuffer":"{}","lipSync":{},"trackpadSpeed":{},"gestureSpeed":{},"speedSensitivity":{},"crossPlatformShortcuts":{},"pastePcClipboard":{},"pcClipboardPaste":{},"ctrlVPastesPc":{},"autoRotate":{},"stealthDim":{},"restoreSteps":{},"deviceProfile":"{}","customWindowSize":null,"autoCheckUpdate":{},"updateChannel":"{}","language":"{}","version":"5.0.2","edition":"100% Pure Native Rust (Zero Python & Zero PowerShell)","zero_python_runtime":true,"zero_powershell_runtime":true}}"#,
+        r#"{{"isFreshFolder":false,"folderInstanceId":"{}","hasUserSettingsFile":{},"unlockPin":"{}","lastSelectedUdid":"{}","crop":{{"top":{},"bottom":{},"left":{},"right":{}}},"fitMode":"{}","theme":"{}","transport":"{}","audioOut":"{}","audioTarget":"{}","audioSinkEnabled":{},"bluetoothA2dp":{},"audioVolume":{},"pcVolume":{},"audioMuted":{},"pcMuted":{},"audioBufferPreset":"{}","audioBuffer":"{}","lipSync":{},"trackpadSpeed":{},"gestureSpeed":{},"speedSensitivity":{},"crossPlatformShortcuts":{},"pastePcClipboard":{},"pcClipboardPaste":{},"ctrlVPastesPc":{},"autoRotate":{},"stealthDim":{},"restoreSteps":{},"deviceProfile":"{}","customWindowSize":null,"autoCheckUpdate":{},"updateChannel":"{}","language":"{}","version":"5.1.0","edition":"100% Pure Native Rust (Zero Python & Zero PowerShell)","zero_python_runtime":true,"zero_powershell_runtime":true}}"#,
         escape_json_str(folder_id),
         has_file,
         escape_json_str(unlock_pin),
@@ -7092,7 +7092,7 @@ fn is_dry_run_shell_open() -> bool {
         || env_diag_flag("IPHONE_LINK_DRY_RUN_SHELL_OPEN")
 }
 
-#[link(name = "shell32")]
+#[cfg_attr(windows, link(name = "shell32"))]
 extern "system" {
     fn ShellExecuteW(
         hwnd: *mut std::ffi::c_void,
@@ -7161,10 +7161,44 @@ fn find_hevc_appxbundle_path() -> Option<PathBuf> {
 
 /// Real, zero-false-positive HEVC / H.264 / Media Feature Pack capability probe using
 /// single-pass delay-loaded `mfplat.dll` + `MFTEnumEx(HEVC)` + `MFTEnumEx(H264)` + Win32 Appx registry check.
+/// `(id, en)` shown when no video decoder runtime is usable.
+#[cfg(windows)]
+const VIDEO_DECODER_MISSING_MSG: (&str, &str) = (
+    "Windows Edisi N/KN membutuhkan Media Feature Pack agar video mirroring dapat ditampilkan.",
+    "Windows N/KN edition requires Microsoft Media Feature Pack to decode video mirroring.",
+);
+#[cfg(not(windows))]
+const VIDEO_DECODER_MISSING_MSG: (&str, &str) = (
+    "Decoder video FFmpeg tidak ditemukan. Pasang dengan: sudo apt install ffmpeg (Debian/Ubuntu/Kali/Mint), sudo dnf install ffmpeg-free (Fedora), atau sudo pacman -S ffmpeg (Arch), lalu buka ulang iPhone Link.",
+    "FFmpeg video decoder not found. Install it with: sudo apt install ffmpeg (Debian/Ubuntu/Kali/Mint), sudo dnf install ffmpeg-free (Fedora), or sudo pacman -S ffmpeg (Arch), then restart iPhone Link.",
+);
+/// `(id, en)` shown when H.264 decodes but HEVC (USB 60fps route) does not.
+#[cfg(windows)]
+const HEVC_DECODER_MISSING_MSG: (&str, &str) = (
+    "Codec Video HEVC belum terpasang pada akun Windows ini. Pasang HEVC Gratis untuk USB 60fps + kontrol penuh, atau gunakan AirPlay sementara (tampilan & audio).",
+    "HEVC Video Extensions is not installed for this Windows user yet. Install Free HEVC for 60fps USB + full control, or use AirPlay temporarily (view & audio only).",
+);
+#[cfg(not(windows))]
+const HEVC_DECODER_MISSING_MSG: (&str, &str) = (
+    "FFmpeg di sistem ini tidak punya decoder HEVC. Pasang paket FFmpeg lengkap (mis. sudo apt install libavcodec-extra) untuk USB 60fps + kontrol penuh.",
+    "This system's FFmpeg has no HEVC decoder. Install the full FFmpeg package (e.g. sudo apt install libavcodec-extra) for 60fps USB + full control.",
+);
+
+/// `(runtime loaded, HEVC decoder, H.264 decoder)`: Media Foundation MFTs on Windows, the system
+/// FFmpeg libraries elsewhere.
+fn probe_platform_video_decoders() -> (bool, bool, bool) {
+    #[cfg(windows)]
+    return iphone_link_video::d3d11_context::probe_mfplat_all_video_mfts();
+    #[cfg(not(windows))]
+    {
+        use iphone_link_ffmpeg::{has_video_decoder, VideoCodec};
+        let loaded = iphone_link_ffmpeg::avcodec_version().is_ok();
+        (loaded, has_video_decoder(VideoCodec::Hevc), has_video_decoder(VideoCodec::H264))
+    }
+}
+
 fn query_hevc_capabilities() -> iphone_link_video::d3d11_context::CodecCapabilitiesReport {
-    use iphone_link_video::d3d11_context::{
-        evaluate_codec_capabilities, probe_mfplat_all_video_mfts,
-    };
+    use iphone_link_video::d3d11_context::evaluate_codec_capabilities;
 
     let mock_h264_missing =
         allow_mock_codec_env() && env_diag_flag("IPHONE_LINK_MOCK_H264_MISSING");
@@ -7178,7 +7212,7 @@ fn query_hevc_capabilities() -> iphone_link_video::d3d11_context::CodecCapabilit
         return evaluate_codec_capabilities(true, false, true, None);
     }
 
-    let (mfplat_loaded, hevc_mft, h264_mft) = probe_mfplat_all_video_mfts();
+    let (mfplat_loaded, hevc_mft, h264_mft) = probe_platform_video_decoders();
     let appx_opt = query_win32_hevc_appx_package();
     let mut report = evaluate_codec_capabilities(
         mfplat_loaded,
@@ -7201,6 +7235,14 @@ fn install_hevc_from_bundle(bundle_path: &Path) -> Result<bool, String> {
 }
 
 fn query_native_apple_driver_installed() -> bool {
+    #[cfg(not(windows))]
+    return iphone_link_apple::usbmux::usbmuxd_installed();
+    #[cfg(windows)]
+    query_win32_apple_driver_files_present()
+}
+
+#[cfg(windows)]
+fn query_win32_apple_driver_files_present() -> bool {
     let p1 = Path::new(r"C:\Program Files\Common Files\Apple\Mobile Device Support");
     let p2 = Path::new(r"C:\Program Files (x86)\Common Files\Apple\Mobile Device Support");
     let p3 = Path::new(r"C:\Windows\System32\drivers\usbaapl64.sys");
@@ -7371,6 +7413,10 @@ fn query_hevc_capabilities_cached(
     force: bool,
     non_blocking_fast: bool,
 ) -> iphone_link_video::d3d11_context::CodecCapabilitiesReport {
+    // The FFmpeg probe is an in-memory symbol lookup after the first dlopen: nothing to cache.
+    if cfg!(not(windows)) {
+        return query_hevc_capabilities();
+    }
     if !force && !is_mock_codec_env_active() {
         if let Ok(guard) = HEVC_STATUS_CACHE.lock() {
             if let Some((ref cap, ts)) = *guard {
@@ -7414,17 +7460,9 @@ fn query_hevc_capabilities_cached(
     res
 }
 
+/// usbmuxd reachability (TCP 27015 on Windows, `/var/run/usbmuxd` on Linux).
 fn query_native_port_27015_open() -> bool {
-    let target = env::var("USBMUXD_SOCKET_ADDRESS")
-        .ok()
-        .map(|s| s.trim().to_string())
-        .filter(|s| !s.is_empty())
-        .unwrap_or_else(|| "127.0.0.1:27015".to_string());
-    let addr: std::net::SocketAddr = match target.parse() {
-        Ok(a) => a,
-        Err(_) => return false,
-    };
-    std::net::TcpStream::connect_timeout(&addr, std::time::Duration::from_millis(250)).is_ok()
+    iphone_link_apple::usbmux::usbmuxd_reachable(std::time::Duration::from_millis(250))
 }
 
 fn find_bundled_apple_driver_files() -> (Option<PathBuf>, Option<PathBuf>) {
@@ -7632,7 +7670,7 @@ pub fn build_zero_pii_diagnostic_report(state: &Arc<Mutex<AppState>>) -> String 
 }
 
 fn repair_native_apple_service() -> (bool, bool, bool, bool) {
-    use std::os::windows::process::CommandExt;
+    use crate::os_compat::CommandExt;
     const CREATE_NO_WINDOW_FLAG: u32 = 0x0800_0000;
 
     // 1. Primary path: pure Win32 SCM clean restart (`stop -> wait <= 8s -> start`, 0 PowerShell).
@@ -7992,7 +8030,7 @@ struct PROCESS_MEMORY_COUNTERS_V4 {
 }
 
 #[cfg(target_os = "windows")]
-#[link(name = "kernel32")]
+#[cfg_attr(windows, link(name = "kernel32"))]
 extern "system" {
     fn GetCurrentProcess() -> *mut std::ffi::c_void;
     fn SetProcessWorkingSetSize(
@@ -10063,7 +10101,7 @@ fn build_status_payload_json(
   }},
   "videoPipeline": {},
   "videoPresenter": {},
-  "version": "5.0.2",
+  "version": "5.1.0",
   "edition": "100% Pure Native Rust (Zero Python & Zero PowerShell)",
   "zero_python_runtime": true,
   "zero_powershell_runtime": true{}"#,
@@ -10407,7 +10445,7 @@ pub fn handle_request(req: &HttpRequest, state: &Arc<Mutex<AppState>>, web_dir: 
                 if !sanitized.contains("status_text") {
                     sanitized = sanitized.replace(
                         r#""version": "4.0.0""#,
-                        &format!(r#""status_text": "{}", "language": "{}", "version": "5.0.2", "edition": "{}", "zero_python_runtime": true, "zero_powershell_runtime": true"#, status_text, lang_code, APP_EDITION_V5)
+                        &format!(r#""status_text": "{}", "language": "{}", "version": "5.1.0", "edition": "{}", "zero_python_runtime": true, "zero_powershell_runtime": true"#, status_text, lang_code, APP_EDITION_V5)
                     );
                 } else {
                     sanitized = sanitized
@@ -10417,7 +10455,7 @@ pub fn handle_request(req: &HttpRequest, state: &Arc<Mutex<AppState>>, web_dir: 
                         .replace(r#""language": "en""#, &format!(r#""language": "{}""#, lang_code))
                         .replace(r#""language":"id""#, &format!(r#""language":"{}""#, lang_code))
                         .replace(r#""language":"en""#, &format!(r#""language":"{}""#, lang_code))
-                        .replace(r#""version": "4.0.0""#, &format!(r#""version": "5.0.2", "edition": "{}", "zero_python_runtime": true, "zero_powershell_runtime": true"#, APP_EDITION_V5));
+                        .replace(r#""version": "4.0.0""#, &format!(r#""version": "5.1.0", "edition": "{}", "zero_python_runtime": true, "zero_powershell_runtime": true"#, APP_EDITION_V5));
                 }
 
                 let dpr_float = (GLOBAL_DEVICE_PIXEL_RATIO.load(Ordering::SeqCst) as f64) / 100.0;
@@ -10506,7 +10544,7 @@ pub fn handle_request(req: &HttpRequest, state: &Arc<Mutex<AppState>>, web_dir: 
 
                 if !sanitized.contains("webviewMetrics") {
                     let metrics_str = format!(
-                        r#","version":"5.0.2","edition":"100% Pure Native Rust (Zero Python & Zero PowerShell)","zero_python_runtime":true,"zero_powershell_runtime":true{}{}{}{},"webviewMetrics":{{"indexHtmlServed":{},"appCssServed":{},"appJsServed":{},"domReadyBeacon":{},"devicePixelRatio":{:.2},"appWidth":{},"appHeight":{},"launchpadVisible":{},"startBtnVisible":{},"startBtnText":"{}","userAgent":"{}","rafVerified":{},"activeTheme":"{}","domTheme":"{}","wireframeClean":{},"wireframeDetails":"{}","concentricTrackRadius":"{}","concentricButtonRadius":"{}","badgeBg":"{}","segmentedClean":{},"segmentedDetails":"{}","activeDeviceProfile":"{}","drawerRectWidth":{},"drawerRightOverflow":{},"displayColWidth":{},"sideDrawerWidth":{},"sideDrawerRightGap":{},"drawerScrollRightGap":{},"innerWidth":{},"stretchGlitchCount":{},"maxDisplayColWidthDuringClose":{},"unlockPinValue":"{}","updateVersionText":"{}","lastTrayAction":"{}","domLanguage":"{}","activeLangId":{},"activeLangEn":{},"drawerTitleText":"{}","domTogglesSummary":"{}","cardUpdaterExists":{},"cardUpdaterTitle":"{}","stealthActive":{},"audioPcActive":{},"startWithWindows":{},"trayMenuOpen":{},"trayDismissedCount":{}}}}}"#,
+                        r#","version":"5.1.0","edition":"100% Pure Native Rust (Zero Python & Zero PowerShell)","zero_python_runtime":true,"zero_powershell_runtime":true{}{}{}{},"webviewMetrics":{{"indexHtmlServed":{},"appCssServed":{},"appJsServed":{},"domReadyBeacon":{},"devicePixelRatio":{:.2},"appWidth":{},"appHeight":{},"launchpadVisible":{},"startBtnVisible":{},"startBtnText":"{}","userAgent":"{}","rafVerified":{},"activeTheme":"{}","domTheme":"{}","wireframeClean":{},"wireframeDetails":"{}","concentricTrackRadius":"{}","concentricButtonRadius":"{}","badgeBg":"{}","segmentedClean":{},"segmentedDetails":"{}","activeDeviceProfile":"{}","drawerRectWidth":{},"drawerRightOverflow":{},"displayColWidth":{},"sideDrawerWidth":{},"sideDrawerRightGap":{},"drawerScrollRightGap":{},"innerWidth":{},"stretchGlitchCount":{},"maxDisplayColWidthDuringClose":{},"unlockPinValue":"{}","updateVersionText":"{}","lastTrayAction":"{}","domLanguage":"{}","activeLangId":{},"activeLangEn":{},"drawerTitleText":"{}","domTogglesSummary":"{}","cardUpdaterExists":{},"cardUpdaterTitle":"{}","stealthActive":{},"audioPcActive":{},"startWithWindows":{},"trayMenuOpen":{},"trayDismissedCount":{}}}}}"#,
                         pending_click_str,
                         pending_test_str,
                         pending_tray_str,
@@ -13055,7 +13093,7 @@ pub fn handle_request(req: &HttpRequest, state: &Arc<Mutex<AppState>>, web_dir: 
 
         let hwnd_ptr = crate::window_dwm::get_effective_main_hwnd(hwnd_usize);
         if !hwnd_ptr.is_null() {
-            #[link(name = "user32")]
+            #[cfg_attr(windows, link(name = "user32"))]
             extern "system" {
                 fn GetWindowRect(hwnd: *mut std::ffi::c_void, lpRect: *mut RECT) -> i32;
             }
@@ -13572,7 +13610,7 @@ pub fn handle_request(req: &HttpRequest, state: &Arc<Mutex<AppState>>, web_dir: 
                 if req_mode == "auto" {
                     let cap = query_hevc_capabilities();
                     if cap.media_feature_pack_missing {
-                        let err_msg = "Windows Edisi N/KN membutuhkan Media Feature Pack agar video mirroring dapat ditampilkan.";
+                        let (err_msg, err_msg_en) = VIDEO_DECODER_MISSING_MSG;
                         let err_json = iphone_link_apple::mirror::global_set_screen_error(
                             effective_target_udid.as_deref(),
                             &req_transport,
@@ -13580,16 +13618,16 @@ pub fn handle_request(req: &HttpRequest, state: &Arc<Mutex<AppState>>, web_dir: 
                         );
                         let enriched = if let Some(prefix) = err_json.strip_suffix('}') {
                             format!(
-                                r#"{prefix},"errorCode":"media_feature_pack_missing","mediaFeaturePackMissing":true,"hevcMftAvailable":false,"h264MftAvailable":false,"message_id":"{}","message_en":"Windows N/KN edition requires Microsoft Media Feature Pack to decode video mirroring."}}"#,
-                                escape_json_str(err_msg)
+                                r#"{prefix},"errorCode":"media_feature_pack_missing","mediaFeaturePackMissing":true,"hevcMftAvailable":false,"h264MftAvailable":false,"message_id":"{}","message_en":"{}"}}"#,
+                                escape_json_str(err_msg),
+                                escape_json_str(err_msg_en)
                             )
                         } else {
                             err_json
                         };
                         return HttpResponse::ok_json(&enriched);
                     } else if !cap.hevc_mft_available && cap.h264_mft_available {
-                        let msg_id = "Codec Video HEVC belum terpasang pada akun Windows ini. Pasang HEVC Gratis untuk USB 60fps + kontrol penuh, atau gunakan AirPlay sementara (tampilan & audio).";
-                        let msg_en = "HEVC Video Extensions is not installed for this Windows user yet. Install Free HEVC for 60fps USB + full control, or use AirPlay temporarily (view & audio only).";
+                        let (msg_id, msg_en) = HEVC_DECODER_MISSING_MSG;
                         let payload = format!(
                             r#"{{"ok":false,"phase":"idle","stage":"","requiresDecision":true,"decisionReason":"hevc_mft_missing","hevcMftAvailable":false,"h264MftAvailable":true,"message_id":"{}","message_en":"{}"}}"#,
                             escape_json_str(msg_id),
@@ -14477,8 +14515,8 @@ fn transform_mirror_html(raw: &str) -> String {
 
 fn build_index_html_template_parts(raw: &str) -> (String, String) {
     let mut html = raw
-        .replace("iPhone Link v4.0.0", "iPhone Link v5.0.2")
-        .replace("iPhone Link v3.0.0", "iPhone Link v5.0.2")
+        .replace("iPhone Link v4.0.0", "iPhone Link v5.1.0")
+        .replace("iPhone Link v3.0.0", "iPhone Link v5.1.0")
         .replace("iPhone Link v4.0", "iPhone Link v5.0")
         .replace("iPhone Link v3.0", "iPhone Link v5.0");
     if !html.contains("tahap222-theme-contrast") {
@@ -15145,7 +15183,7 @@ window.__v4ShowHevcInstallOverlay = function(codec) {
 // NATIVE WIN32 HELPER CALLS
 // ============================================================================
 
-#[link(name = "user32")]
+#[cfg_attr(windows, link(name = "user32"))]
 extern "system" {
     #[allow(dead_code)]
     fn SetWindowPos(
@@ -15457,7 +15495,7 @@ mod tests {
         let resp_status = handle_request(&req_status, &state, Path::new("web"));
         assert_eq!(resp_status.status_code, 200);
         let body_str = String::from_utf8_lossy(&resp_status.body);
-        assert!(body_str.contains(r#""version": "5.0.2""#));
+        assert!(body_str.contains(r#""version": "5.1.0""#));
         assert!(body_str.contains(r#""zero_python_runtime": true"#));
         assert!(body_str.contains(r#""zero_powershell_runtime": true"#));
         assert!(body_str.contains("devicePixelRatio"));
@@ -15585,7 +15623,7 @@ mod tests {
         assert!(V4_BRIDGE_JS.contains("persistUnlockPinDual"));
         assert!(V4_BRIDGE_JS.contains("guardPinInputAgainstAccidentalWipe"));
         assert!(V4_BRIDGE_JS.contains("handlePendingTrayAction"));
-        assert!(V4_BRIDGE_JS.contains("iPhone Link v5.0.2"));
+        assert!(V4_BRIDGE_JS.contains("iPhone Link v5.1.0"));
 
         // 2. Deterministic folderInstanceId & disk save/load/wipe roundtrip
         let tmp_dir = env::temp_dir().join("iphone_link_tahap183_test");
@@ -15938,12 +15976,12 @@ mod tests {
         assert_eq!(resp_status.status_code, 200);
         assert!(elapsed_ms < 50.0, "status took too long: {elapsed_ms} ms");
         let status_json = String::from_utf8_lossy(&resp_status.body);
-        assert!(status_json.contains(r#""currentVersion":"5.0.2""#));
-        assert!(status_json.contains(r#""latestVersion":"5.0.2""#));
+        assert!(status_json.contains(r#""currentVersion":"5.1.0""#));
+        assert!(status_json.contains(r#""latestVersion":"5.1.0""#));
         assert!(status_json.contains(r#""updateAvailable":false"#));
         assert!(status_json.contains(r#""user_settings.json""#));
 
-        // 2. Simulate cache rejecting stale v4.0.0 & accepting v5.0.3
+        // 2. Simulate cache rejecting stale v4.0.0 & accepting v5.1.1
         {
             let mut st = state.lock().unwrap();
             st.updater.apply_worker_payload(
@@ -15951,14 +15989,14 @@ mod tests {
                 "stable",
             );
             assert!(!st.updater.update_available);
-            assert_eq!(st.updater.latest_version, "5.0.2");
+            assert_eq!(st.updater.latest_version, "5.1.0");
 
             st.updater.apply_worker_payload(
-                r#"{"status":"update_available","latestVersion":"5.0.3","updateAvailable":true,"downloadUrl":"https://example.com/v5.0.3.zip","channel":"beta"}"#,
+                r#"{"status":"update_available","latestVersion":"5.1.1","updateAvailable":true,"downloadUrl":"https://example.com/v5.1.1.zip","channel":"beta"}"#,
                 "beta",
             );
             assert!(st.updater.update_available);
-            assert_eq!(st.updater.latest_version, "5.0.3");
+            assert_eq!(st.updater.latest_version, "5.1.1");
         }
 
         // 3. POST /api/update/check gracefully handles worker absent/offline without throwing HTTP error
@@ -15973,7 +16011,7 @@ mod tests {
         assert_eq!(resp_chk.status_code, 200);
         let chk_json = String::from_utf8_lossy(&resp_chk.body);
         assert!(chk_json.contains(r#""ok":true"#));
-        assert!(chk_json.contains(r#""currentVersion":"5.0.2""#));
+        assert!(chk_json.contains(r#""currentVersion":"5.1.0""#));
         assert!(chk_json.contains(r#""channel":"beta""#));
     }
 
@@ -16048,6 +16086,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "process working-set telemetry is Win32-only")]
     fn test_tahap214_memory_telemetry_and_reclaim_endpoints() {
         let _guard = TEST_SERIAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let state = Arc::new(Mutex::new(AppState::default()));
@@ -16077,6 +16117,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "PC clipboard is Win32-only; Linux clipboard is a later phase")]
     fn test_tahap215_lan_security_guard_and_c_endpoint() {
         let _guard = TEST_SERIAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let prev_clip = crate::ocr_engine::read_win32_clipboard();
@@ -16201,6 +16243,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "mock device speaks plaintext lockdown; the official idevice requires TLS sessions (needs a TLS-capable mock)")]
     fn test_tahap226_native_inprocess_diagnostics_repair_and_amfi_endpoints() {
         let _guard = TEST_SERIAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let state = Arc::new(Mutex::new(AppState::default()));
@@ -16378,6 +16422,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "mock device speaks plaintext lockdown; the official idevice requires TLS sessions (needs a TLS-capable mock)")]
     fn test_tahap227_native_inprocess_wifi_endpoints() {
         let _guard = TEST_SERIAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let state = Arc::new(Mutex::new(AppState::default()));
@@ -16752,6 +16798,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "WinRT OCR, Windows-only")]
     fn test_tahap229_native_inprocess_ocr_shortcut_skip_ocr_alt_c_and_alt_r() {
         let _guard = TEST_SERIAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _ocr_guard = crate::ocr_engine::CRATE_GLOBAL_TEST_LOCK.lock().unwrap_or_else(|e| e.into_inner());
@@ -16902,6 +16950,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "in-process Media Foundation HEVC decoder (SPS trim), Windows-only")]
     fn test_tahap230_in_process_screen_mirror_and_orientation_endpoints() {
         let _guard = TEST_SERIAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _hid_guard = iphone_link_apple::hid::HID_TEST_SERIAL_LOCK
@@ -17231,6 +17281,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "PC clipboard is Win32-only; Linux clipboard is a later phase")]
     fn test_tahap231_clipboard_sequence_state_machine_paste_ios_vs_pc() {
         let _guard = TEST_SERIAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _ocr_guard = crate::ocr_engine::CRATE_GLOBAL_TEST_LOCK
@@ -17294,6 +17346,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "PC clipboard is Win32-only; Linux clipboard is a later phase")]
     fn test_tahap231_shortcut_lan_bridge_under_5ms_and_403_guard() {
         let _guard = TEST_SERIAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let prev_clip = read_win32_clipboard();
@@ -17847,12 +17901,12 @@ mod tests {
         let resp_root = handle_request(&req_root, &state, Path::new("Z:\\nonexistent\\web"));
         assert_eq!(resp_root.status_code, 200);
         let html = String::from_utf8_lossy(&resp_root.body);
-        assert!(html.contains("iPhone Link v5.0.2"), "HTML updater card missing v5.0.2 branding");
+        assert!(html.contains("iPhone Link v5.1.0"), "HTML updater card missing v5.1.0 branding");
         assert!(html.contains("iPhone Link v5.0"), "HTML footer credit missing v5.0 branding");
         assert!(!html.contains("iPhone Link v4.0"), "HTML still contains stale v4.0 branding");
         assert!(!html.contains("iPhone Link v3.0"), "HTML still contains stale v3.0 branding");
 
-        // 2. /v4_bridge.js reports v5.0.2 & v5.0
+        // 2. /v4_bridge.js reports v5.1.0 & v5.0
         let resp_js = handle_request(
             &HttpRequest {
                 method: "GET".to_string(),
@@ -17866,10 +17920,10 @@ mod tests {
             Path::new("web"),
         );
         let js = String::from_utf8_lossy(&resp_js.body);
-        assert!(js.contains("iPhone Link v5.0.2"));
+        assert!(js.contains("iPhone Link v5.1.0"));
         assert!(js.contains("iPhone Link v5.0"));
 
-        // 3. GET /api/status & GET /api/settings report Pure Native Rust Zero Python / Zero PowerShell v5.0.2
+        // 3. GET /api/status & GET /api/settings report Pure Native Rust Zero Python / Zero PowerShell v5.1.0
         let resp_st = handle_request(
             &HttpRequest {
                 method: "GET".to_string(),
@@ -17884,7 +17938,7 @@ mod tests {
         );
         let st_json = String::from_utf8_lossy(&resp_st.body);
         assert!(st_json.trim_end().ends_with('}'), "status JSON must end cleanly with }}: {st_json}");
-        assert!(st_json.contains(r#""version": "5.0.2""#), "got {st_json}");
+        assert!(st_json.contains(r#""version": "5.1.0""#), "got {st_json}");
         assert!(st_json.contains(APP_EDITION_V5), "got {st_json}");
         assert!(st_json.contains(r#""zero_python_runtime": true"#), "got {st_json}");
         assert!(st_json.contains(r#""zero_powershell_runtime": true"#), "got {st_json}");
@@ -17902,7 +17956,7 @@ mod tests {
             Path::new("web"),
         );
         let cfg_json = String::from_utf8_lossy(&resp_cfg.body);
-        assert!(cfg_json.contains(r#""version":"5.0.2""#), "got {cfg_json}");
+        assert!(cfg_json.contains(r#""version":"5.1.0""#), "got {cfg_json}");
         assert!(cfg_json.contains(r#""zero_python_runtime":true"#), "got {cfg_json}");
         assert!(cfg_json.contains(r#""zero_powershell_runtime":true"#), "got {cfg_json}");
     }
@@ -17910,25 +17964,25 @@ mod tests {
     #[test]
     fn test_tahap236_updater_v5_downgrade_protection_and_protected_configs() {
         let _guard = TEST_SERIAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        assert_eq!(crate::updater::CURRENT_VERSION, "5.0.2");
-        assert!(!crate::updater::is_newer_version("5.0.2", "4.0.0"));
-        assert!(!crate::updater::is_newer_version("5.0.2", "3.0.0"));
-        assert!(!crate::updater::is_newer_version("5.0.2", "5.0.0"));
-        assert!(!crate::updater::is_newer_version("5.0.2", "5.0.1"));
-        assert!(!crate::updater::is_newer_version("5.0.2", "5.0.2"));
-        assert!(crate::updater::is_newer_version("5.0.2", "5.0.3"));
+        assert_eq!(crate::updater::CURRENT_VERSION, "5.1.0");
+        assert!(!crate::updater::is_newer_version("5.1.0", "4.0.0"));
+        assert!(!crate::updater::is_newer_version("5.1.0", "3.0.0"));
+        assert!(!crate::updater::is_newer_version("5.1.0", "5.0.0"));
+        assert!(!crate::updater::is_newer_version("5.1.0", "5.0.1"));
+        assert!(!crate::updater::is_newer_version("5.1.0", "5.1.0"));
+        assert!(crate::updater::is_newer_version("5.1.0", "5.1.1"));
         assert!(crate::updater::is_protected_config_file("user_settings.json"));
         assert!(crate::updater::is_protected_config_file("wifi_state.json"));
         assert!(crate::updater::is_protected_config_file("typed_history.json"));
 
         let mut cache = UpdateStateCache::default();
-        assert_eq!(cache.current_version, "5.0.2");
+        assert_eq!(cache.current_version, "5.1.0");
         cache.apply_worker_payload(
             r#"{"status":"update_available","latestVersion":"4.0.0","updateAvailable":true,"channel":"stable"}"#,
             "stable",
         );
         assert!(!cache.update_available);
-        assert_eq!(cache.latest_version, "5.0.2");
+        assert_eq!(cache.latest_version, "5.1.0");
     }
 
     #[test]
@@ -18001,6 +18055,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "PC audio bridge (Bluetooth A2DP) is Windows-only")]
     fn test_tahap240_audio_auto_start_on_screen_start_and_auto_stop_on_screen_stop() {
         let _guard = TEST_SERIAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _hid_guard = iphone_link_apple::hid::HID_TEST_SERIAL_LOCK
@@ -18120,6 +18176,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "PC clipboard is Win32-only; Linux clipboard is a later phase")]
     fn test_tahap242_grab_link_spotlight_endpoints_and_reconnect_telemetry() {
         let _guard = TEST_SERIAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let _hid_guard = iphone_link_apple::hid::HID_TEST_SERIAL_LOCK
@@ -19321,6 +19379,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "needs playfair.dll (FairPlay), which is Windows-only")]
     fn test_tahap252_api_screen_mode_airplay_and_diag_switch_button() {
         let state = Arc::new(Mutex::new(AppState::default()));
         let req_with = |method: &str, path: &str, body: &str| HttpRequest {
@@ -19529,6 +19589,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "needs playfair.dll (FairPlay), which is Windows-only")]
     fn test_tahap255_manual_airplay_mode_is_pure_standalone_zero_hid_and_soft_touch_response() {
         let _ = iphone_link_apple::mirror::global_stop_screen();
         let state = Arc::new(Mutex::new(AppState::default()));
@@ -19601,6 +19663,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "needs playfair.dll (FairPlay), which is Windows-only")]
     fn test_tahap257_app_js_hides_stale_canvas_on_waiting_airplay_and_trace_exposes_counters() {
         let _guard = TEST_SERIAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let state = Arc::new(Mutex::new(AppState::default()));
@@ -19681,6 +19745,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "needs playfair.dll (FairPlay), which is Windows-only")]
     fn test_tahap258_airplay_audio_mute_endpoint_keeps_bt_isolated_and_mirror_js_hd_crisp() {
         let _guard = TEST_SERIAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let state = Arc::new(Mutex::new(AppState::default()));
@@ -19774,6 +19840,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "needs playfair.dll (FairPlay), which is Windows-only")]
     fn test_tahap259_airplay_live_config_endpoint_zero_bt_hijack_and_mirror_js_low_latency() {
         let state = Arc::new(Mutex::new(AppState::default()));
         let req_with = |method: &str, path: &str, body: &str| HttpRequest {
@@ -19882,6 +19950,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "needs playfair.dll (FairPlay), which is Windows-only")]
     fn test_tahap285_ios_routing_matrix_17_to_27_usb_and_wifi_cache() {
         let _guard = TEST_SERIAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         iphone_link_apple::mirror::global_reset_mirror_runtime_for_test();
@@ -20001,6 +20071,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "needs playfair.dll (FairPlay), which is Windows-only")]
     fn test_tahap285_win10_no_hevc_preflight_auto_fallback_to_hybrid_h264() {
         let _guard = TEST_SERIAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         iphone_link_apple::mirror::global_reset_mirror_runtime_for_test();
@@ -20799,7 +20871,7 @@ mod tests {
             "Offline USB start with honestGate:true MUST fail fast (< 1s), took {elapsed:?}"
         );
         let body = String::from_utf8_lossy(&resp.body).to_string();
-        let parsed = serde_json::from_str(&body).expect("valid error JSON");
+        let parsed = serde_json::from_str::<serde_json::Value>(&body).expect("valid error JSON");
         assert_eq!(parsed.get("phase").and_then(|v| v.as_str()), Some("error"));
         for field in ["error", "note", "stageDetail", "stage_detail"] {
             let txt = parsed.get(field).and_then(|v| v.as_str()).unwrap_or("");

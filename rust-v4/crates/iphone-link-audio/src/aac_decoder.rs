@@ -50,23 +50,24 @@ impl AacEldDecoder {
             return Ok(Vec::new());
         }
 
-        // Buffer sized for stereo 16-bit PCM frames
-        let mut out_samples = vec![0i16; MAX_FRAMES_PER_AU * (self.channels as usize)];
-        let samples_decoded = unsafe {
+        // zl_aac_decode takes the capacity in frames and returns frames written.
+        let ch = self.channels.max(1) as usize;
+        let mut out_samples = vec![0i16; MAX_FRAMES_PER_AU * ch];
+        let frames_decoded = unsafe {
             (self.lib.decode)(
                 self.context,
                 payload.as_ptr(),
                 payload.len() as i32,
                 out_samples.as_mut_ptr(),
-                out_samples.len() as i32,
+                MAX_FRAMES_PER_AU as i32,
             )
         };
 
-        if samples_decoded < 0 {
-            return Err(format!("AAC decode error code: {}", samples_decoded));
+        if frames_decoded < 0 {
+            return Err(format!("AAC decode error code: {}", frames_decoded));
         }
 
-        out_samples.truncate(samples_decoded as usize);
+        out_samples.truncate((frames_decoded as usize).min(MAX_FRAMES_PER_AU) * ch);
         Ok(out_samples)
     }
 

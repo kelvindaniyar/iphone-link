@@ -15,7 +15,7 @@ use std::ffi::c_void;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::os::windows::ffi::OsStrExt;
+use crate::os_compat::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, Ordering};
@@ -215,7 +215,7 @@ struct MSG {
     pt: POINT,
 }
 
-#[link(name = "user32")]
+#[cfg_attr(windows, link(name = "user32"))]
 extern "system" {
     fn DefWindowProcW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
     fn GetWindowLongW(hwnd: *mut c_void, nIndex: i32) -> i32;
@@ -308,13 +308,13 @@ extern "system" {
     fn BringWindowToTop(hWnd: *mut c_void) -> i32;
 }
 
-#[link(name = "gdi32")]
+#[cfg_attr(windows, link(name = "gdi32"))]
 extern "system" {
     fn GetStockObject(i: i32) -> *mut c_void;
     fn DeleteObject(ho: *mut c_void) -> i32;
 }
 
-#[link(name = "ole32")]
+#[cfg_attr(windows, link(name = "ole32"))]
 extern "system" {
     fn CoInitializeEx(pvReserved: *mut c_void, dwCoInit: u32) -> i32;
 }
@@ -338,7 +338,7 @@ pub struct NOTIFYICONDATAW {
     pub hBalloonIcon: *mut c_void,
 }
 
-#[link(name = "shell32")]
+#[cfg_attr(windows, link(name = "shell32"))]
 extern "system" {
     fn SetCurrentProcessExplicitAppUserModelID(AppID: *const u16) -> i32;
     fn Shell_NotifyIconW(dwMessage: u32, lpData: *const NOTIFYICONDATAW) -> i32;
@@ -352,7 +352,7 @@ extern "system" {
     ) -> isize;
 }
 
-#[link(name = "advapi32")]
+#[cfg_attr(windows, link(name = "advapi32"))]
 extern "system" {
     fn RegOpenKeyExW(
         hKey: isize,
@@ -381,7 +381,7 @@ extern "system" {
     fn RegCloseKey(hKey: isize) -> i32;
 }
 
-#[link(name = "kernel32")]
+#[cfg_attr(windows, link(name = "kernel32"))]
 extern "system" {
     fn LoadLibraryW(lpLibFileName: *const u16) -> *mut c_void;
     fn GetProcAddress(hModule: *mut c_void, lpProcName: *const i8) -> *mut c_void;
@@ -1043,7 +1043,7 @@ mod diag_ffi {
         pub sz_exe_file: [u16; 260],
     }
 
-    #[link(name = "advapi32")]
+    #[cfg_attr(windows, link(name = "advapi32"))]
     extern "system" {
         pub fn OpenSCManagerW(
             lp_machine_name: *const u16,
@@ -1088,7 +1088,7 @@ mod diag_ffi {
         pub fn CloseServiceHandle(h_sc_object: *mut c_void) -> i32;
     }
 
-    #[link(name = "kernel32")]
+    #[cfg_attr(windows, link(name = "kernel32"))]
     extern "system" {
         pub fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> *mut c_void;
         pub fn Process32FirstW(h_snapshot: *mut c_void, lppe: *mut PROCESSENTRY32W) -> i32;
@@ -1277,8 +1277,22 @@ pub fn launch_elevated_amds_repair_self() -> Result<(), String> {
     }
 }
 
+/// Off Windows the iPhone USB service is usbmuxd: `Running` when its socket answers, `Stopped` when
+/// installed but idle (started by udev on plug-in), `NotInstalled` otherwise.
+#[cfg(not(windows))]
+pub fn query_win32_apple_service_state() -> Win32ServiceState {
+    if iphone_link_apple::usbmux::usbmuxd_reachable(std::time::Duration::from_millis(250)) {
+        Win32ServiceState::Running
+    } else if iphone_link_apple::usbmux::usbmuxd_installed() {
+        Win32ServiceState::Stopped
+    } else {
+        Win32ServiceState::NotInstalled
+    }
+}
+
 /// Queries live `Apple Mobile Device Service` status via Win32 SCM (`QueryServiceStatusEx`),
 /// distinguishing `Running`, `Stopped`, and `NotInstalled` (0 PowerShell, 0 `sc.exe`).
+#[cfg(windows)]
 pub fn query_win32_apple_service_state() -> Win32ServiceState {
     unsafe {
         let h_scm = diag_ffi::OpenSCManagerW(
@@ -2964,7 +2978,7 @@ pub fn run_ui_self_test(web_dir: &Path) -> Result<UiSelfTestResult, String> {
     // 6. Test /api/status and webview metrics
     let (code_status, body_status) = http_send(port, "GET", "/api/status", "")?;
     let status_ok = code_status == 200
-        && body_status.contains(r#""version": "5.0.2""#)
+        && body_status.contains(r#""version": "5.1.0""#)
         && body_status.contains("webviewMetrics");
 
     // 7. Test language switching: English -> Indonesian
@@ -3022,7 +3036,7 @@ pub fn run_ui_self_test(web_dir: &Path) -> Result<UiSelfTestResult, String> {
 
     let test_res = UiSelfTestResult {
         status: "PASS".to_string(),
-        version: "5.0.2".to_string(),
+        version: "5.1.0".to_string(),
         true_dwm_acrylic_active,
         static_wallpaper_disabled,
         index_html_served,
@@ -3040,7 +3054,7 @@ pub fn run_ui_self_test(web_dir: &Path) -> Result<UiSelfTestResult, String> {
     let json_report = format!(
         r#"{{
   "status": "PASS",
-  "version": "5.0.2",
+  "version": "5.1.0",
   "true_dwm_acrylic_active": {},
   "static_wallpaper_disabled": {},
   "index_html_served": {},
@@ -3209,6 +3223,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "Win32-only API")]
     fn test_offscreen_probe_quick_lifecycle() {
         let probe = probe_dwm_acrylic_offscreen();
         assert!(probe.is_ok(), "Offscreen HWND probe must succeed");
@@ -3232,6 +3248,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "Windows registry, Windows-only")]
     fn test_registry_startup_helper_isolated_value() {
         let test_val = "iPhoneLink_UnitTest_Temp";
         let _ = set_start_with_windows_for(false, test_val, Path::new(r"C:\Temp\iPhone Link.exe"));
@@ -3283,6 +3301,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "Win32 named mutex, Windows-only")]
     fn test_tahap245_single_instance_mutex_and_restore_message() {
         let unique_name = format!(
             "Local\\iPhoneLink_UnitTest_SingleInstance_{}",

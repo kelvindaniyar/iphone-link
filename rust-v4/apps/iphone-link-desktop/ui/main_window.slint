@@ -455,7 +455,9 @@ export component MainWindow inherits Window {
     no-frame: true;
     // CRITICAL for DirectComposition Layer 1 transparency: window background MUST stay transparent!
     // NOTE: Light-mode surface tokens keep #F4F7FC (at translucent frosted 42% alpha = #F4F7FC6B).
-    background: transparent;
+    // Shells without an acrylic backdrop (Linux) set `opaque-backdrop` and draw the video in-scene.
+    in property <bool> opaque-backdrop: false;
+    background: root.opaque-backdrop ? (root.dark-mode ? #0B0F17 : #E9EEF6) : transparent;
 
     // Appearance & layout properties
     in-out property <bool> dark-mode: true;
@@ -476,6 +478,11 @@ export component MainWindow inherits Window {
     in-out property <length> video-hole-w: 346px;
     in-out property <length> video-hole-h: 750px;
     in-out property <image> reveal-blur-image;
+    // In-scene video surface for shells without a compositor video layer (Linux).
+    in-out property <image> video-frame;
+    in-out property <bool> video-frame-active: false;
+    // Window drag from the top-bar spacer when the OS has no native caption hit-test (Linux).
+    in property <bool> native-drag-area: false;
     in-out property <bool> reveal-blur-visible: false;
     in-out property <float> reveal-blur-opacity: 0.0;
     in-out property <bool> transition-active: false;
@@ -570,9 +577,9 @@ export component MainWindow inherits Window {
     in-out property <[DiagRow]> diagnostics: [];
     in-out property <bool> auto-check-update: true;
     in-out property <string> update-channel: "stable"; // "stable" | "beta"
-    in-out property <string> update-status-text: "iPhone Link v5.0.2 (Native Rust)";
+    in-out property <string> update-status-text: "iPhone Link v5.1.0 (Native Rust)";
     in-out property <bool> update-available: false;
-    in-out property <string> latest-version: "5.0.2";
+    in-out property <string> latest-version: "5.1.0";
     in-out property <string> update-release-url: "";
     in-out property <string> update-download-url: "";
     in-out property <string> diag-feedback-text: "";
@@ -710,6 +717,9 @@ export component MainWindow inherits Window {
     callback check-updates();
 
     callback key-shortcut-pressed(string, bool, bool, bool);
+    callback begin-window-drag();
+    // kind ("down" | "move" | "up"), pointer x/y and surface width/height in logical px.
+    callback video-pointer(string, length, length, length, length);
 
     FocusScope {
         width: 100%;
@@ -835,6 +845,14 @@ export component MainWindow inherits Window {
                     Rectangle {
                         horizontal-stretch: 1;
                         background: transparent;
+                        if root.native-drag-area : TouchArea {
+                            pointer-event(ev) => {
+                                if (ev.kind == PointerEventKind.down && ev.button == PointerEventButton.left) {
+                                    root.begin-window-drag();
+                                }
+                            }
+                            double-clicked => { root.toggle-fullscreen(); }
+                        }
                     }
 
                     // Right Control Cluster (Fluent SVG icons only, 6 standby / 8 streaming, 0px collision at 346px)
@@ -1029,6 +1047,35 @@ export component MainWindow inherits Window {
                         property <float> wings-op: root.video-layer-active ? 1.0
                             : (stage-slot.fs-portrait ? max(root.eff-sequoia-op, root.reveal-blur-visible ? root.reveal-blur-opacity : 0.0) : 0.0);
                         property <bool> wings-active: !root.anti-blank-visible && stage-slot.wings-op > 0.005;
+
+                        // In-scene video (drawn first so overlays and controls stay on top)
+                        if root.video-frame-active : Image {
+                            x: stage-slot.hole-rel-x;
+                            y: stage-slot.hole-rel-y;
+                            width: stage-slot.hole-rel-w;
+                            height: stage-slot.hole-rel-h;
+                            source: root.video-frame;
+                            image-fit: contain;
+                            image-rendering: smooth;
+                        }
+                        if root.video-frame-active : video-ta := TouchArea {
+                            x: stage-slot.hole-rel-x;
+                            y: stage-slot.hole-rel-y;
+                            width: stage-slot.hole-rel-w;
+                            height: stage-slot.hole-rel-h;
+                            pointer-event(ev) => {
+                                if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.down) {
+                                    root.video-pointer("down", self.mouse-x, self.mouse-y, self.width, self.height);
+                                } else if (ev.button == PointerEventButton.left && ev.kind == PointerEventKind.up) {
+                                    root.video-pointer("up", self.mouse-x, self.mouse-y, self.width, self.height);
+                                }
+                            }
+                            moved => {
+                                if (self.pressed) {
+                                    root.video-pointer("move", self.mouse-x, self.mouse-y, self.width, self.height);
+                                }
+                            }
+                        }
 
                         // FULLSCREEN / LETTERBOX BLUR WINGS AROUND TRANSPARENT LAYER-0 VIDEO HOLE & SEQUOIA BOX
                         if stage-slot.wings-active && stage-slot.seq-x > 0px : Rectangle {
@@ -3268,7 +3315,7 @@ export component MainWindow inherits Window {
                                     dark-mode: root.dark-mode;
 
                                     DrawerAccordion {
-                                        title: "iPhone Link v5.0.2";
+                                        title: "iPhone Link v5.1.0";
                                         badge: root.update-available
                                             ? ((root.is-en ? "New v" : "Baru v") + root.latest-version)
                                             : (root.update-channel == "beta" ? "Beta" : (root.is-en ? "Stable" : "Stabil"));
@@ -3635,12 +3682,12 @@ export component MainWindow inherits Window {
                                             }
                                         }
 
-                                        // Clean Creator Attribution Row: "iPhone Link v5.0.2 by Kelvin Daniyar · GPL-3.0"
+                                        // Clean Creator Attribution Row: "iPhone Link v5.1.0 by Kelvin Daniyar · GPL-3.0"
                                         HorizontalLayout {
                                             alignment: center;
                                             spacing: 0px;
                                             Text {
-                                                text: "iPhone Link v5.0.2 by ";
+                                                text: "iPhone Link v5.1.0 by ";
                                                 color: root.dark-mode ? #CBD5E1 : #0F172A;
                                                 font-size: 10.5px;
                                                 font-weight: 600;

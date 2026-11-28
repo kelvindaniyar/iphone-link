@@ -65,8 +65,12 @@ pub fn is_dir_writable(dir: &Path) -> bool {
     }
 }
 
-/// Canonical unified `%LOCALAPPDATA%\iPhoneLink` directory.
+/// Canonical per-user data directory: `%LOCALAPPDATA%\iPhoneLink` on Windows,
+/// `$XDG_DATA_HOME/iphone-link` (default `~/.local/share/iphone-link`) elsewhere.
 pub fn unified_localappdata_dir() -> Option<PathBuf> {
+    #[cfg(not(windows))]
+    return xdg_data_home().map(|d| d.join("iphone-link"));
+    #[cfg(windows)]
     std::env::var_os("LOCALAPPDATA")
         .filter(|v| !v.is_empty())
         .map(|v| PathBuf::from(v).join("iPhoneLink"))
@@ -74,6 +78,32 @@ pub fn unified_localappdata_dir() -> Option<PathBuf> {
             std::env::var_os("USERPROFILE")
                 .filter(|v| !v.is_empty())
                 .map(|h| PathBuf::from(h).join("AppData").join("Local").join("iPhoneLink"))
+        })
+}
+
+/// Limits a secret-bearing file or directory to its owner (0600 / 0700). Windows relies on the
+/// per-user ACL of `%LOCALAPPDATA%`, so this is a no-op there.
+pub fn restrict_to_owner(path: &Path) {
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt;
+        let mode = if path.is_dir() { 0o700 } else { 0o600 };
+        let _ = fs::set_permissions(path, fs::Permissions::from_mode(mode));
+    }
+    #[cfg(not(unix))]
+    let _ = path;
+}
+
+/// `$XDG_DATA_HOME` when it is an absolute path (per the XDG spec), else `$HOME/.local/share`.
+#[cfg(not(windows))]
+fn xdg_data_home() -> Option<PathBuf> {
+    std::env::var_os("XDG_DATA_HOME")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(|| {
+            std::env::var_os("HOME")
+                .filter(|h| !h.is_empty())
+                .map(|h| PathBuf::from(h).join(".local").join("share"))
         })
 }
 

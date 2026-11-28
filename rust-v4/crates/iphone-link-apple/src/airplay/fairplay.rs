@@ -27,7 +27,7 @@ type PlayfairDecryptFn = unsafe extern "C" fn(*const u8, *const u8, *mut u8);
 mod win_dl {
     use super::*;
 
-    #[link(name = "kernel32")]
+    #[cfg_attr(windows, link(name = "kernel32"))]
     extern "system" {
         fn LoadLibraryW(lp_lib_file_name: *const u16) -> *mut c_void;
         fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const u8) -> *const c_void;
@@ -219,6 +219,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "needs playfair.dll (FairPlay), which is Windows-only")]
     fn test_tahap252_playfair_dll_ffi_stage1_handshake() {
         ensure_loaded().expect("playfair.dll must load from rust-v4/bins or handset/bin");
         let mut fp = FairPlay::default();

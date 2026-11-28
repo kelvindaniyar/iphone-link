@@ -1,6 +1,9 @@
 [package]
 name = "iphone-link-video"
-version = "5.0.2"
+version = "5.1.0"
 edition = "2021"
 
 [dependencies]
+
+[target.'cfg(not(windows))'.dependencies]
+iphone-link-win32-stubs = { path = "../iphone-link-win32-stubs" }

@@ -239,7 +239,7 @@ pub struct AlwaysOnAcrylicState {
     pub gradient_color: u32,
 }
 
-#[link(name = "kernel32")]
+#[cfg_attr(windows, link(name = "kernel32"))]
 unsafe extern "system" {
     fn LoadLibraryW(lpLibFileName: *const u16) -> *mut c_void;
     fn GetProcAddress(hModule: *mut c_void, lpProcName: *const i8) -> *mut c_void;
@@ -2308,12 +2308,12 @@ mod tests {
     use iphone_link_video::d3d11_context::D3d11Nv12VramRing;
     use iphone_link_video::video_hwnd::LiveVideoHwnd;
 
-    #[link(name = "kernel32")]
+    #[cfg_attr(windows, link(name = "kernel32"))]
     unsafe extern "system" {
         fn GetModuleHandleW(lpModuleName: *const u16) -> *mut c_void;
     }
 
-    #[link(name = "user32")]
+    #[cfg_attr(windows, link(name = "user32"))]
     unsafe extern "system" {
         fn DefWindowProcW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
     }
@@ -2344,6 +2344,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "DirectComposition / DWM, Windows-only")]
     fn test_tahap266_dcomp_two_layer_swapchain_offsets_commit_and_clean_drop() {
         assert_eq!(
             PremultipliedBgra8::background(),
@@ -2472,6 +2474,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "DirectComposition / DWM, Windows-only")]
     fn test_tahap268_always_on_acrylic_uses_dwmsbt_none_1_and_swca_survives_wa_inactive() {
         let u32_w: Vec<u16> = "user32.dll\0".encode_utf16().collect();
         let h_user32 = unsafe { LoadLibraryW(u32_w.as_ptr()) };
@@ -2619,6 +2623,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "DirectComposition / DWM, Windows-only")]
     fn test_tahap287_live_hwnd_dwmsbt_transientwindow_3_survives_wa_inactive_and_fullscreen_toggle() {
         let u32_w: Vec<u16> = "user32.dll\0".encode_utf16().collect();
         let h_user32 = unsafe { LoadLibraryW(u32_w.as_ptr()) };

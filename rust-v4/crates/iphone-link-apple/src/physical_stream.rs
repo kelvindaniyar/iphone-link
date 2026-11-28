@@ -4,6 +4,8 @@
 //! HTTP/2 + binary RemoteXPC `DisplayService` (`startmediastream` / `stopmediastream`)
 //! -> RFC 7798 HEVC RTP depacketizer + RTCP RCTL/RR/PLI feedback loop.
 
+#[allow(unused_imports)]
+use idevice::{IdeviceService as _, RsdService as _};
 use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::c_void;
 use std::net::{Ipv6Addr, SocketAddr};
@@ -13,7 +15,7 @@ use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::task::{Context, Poll, RawWaker, RawWakerVTable, Waker};
 use std::time::{Duration, Instant};
 
-use idevice::core_device::{
+use crate::media_rtp::{
     build_hvcc_record, build_keyframe_request, build_rtcp_rr_sdes_remb,
     hevc_codec_string_from_sps, is_rtcp, parse_hevc_sps_dimensions_and_trim,
     parse_rtcp_sender_report, split_annexb_nalus, FrameTrim, HevcDepacketizer, ReportBlock,
@@ -21,7 +23,7 @@ use idevice::core_device::{
 };
 use idevice::core_device_proxy::CoreDeviceProxy;
 use idevice::lockdown::LockdownClient;
-use idevice::provider::{PairingFile, UsbmuxdProvider};
+use idevice::provider::UsbmuxdProvider;
 use idevice::usbmuxd::{Connection, UsbmuxdAddr};
 use idevice::Idevice;
 
@@ -844,7 +846,7 @@ pub fn clamp_power_lock_hold_ms(hold_ms: u64) -> u64 {
 }
 
 #[cfg(windows)]
-#[link(name = "kernel32")]
+#[cfg_attr(windows, link(name = "kernel32"))]
 extern "system" {
     fn LoadLibraryW(lp_lib_file_name: *const u16) -> *mut c_void;
     fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const u8) -> *const c_void;
@@ -1123,7 +1125,6 @@ impl CdTunnelRouter {
                         }
                     }
                 };
-                let _ = stream.set_stream_nonblocking(true);
                 let waker = noop_waker();
                 let mut cx = Context::from_waker(&waker);
                 let mut rx_acc: Vec<u8> = Vec::with_capacity(131072);
@@ -2021,6 +2022,25 @@ impl CdTcpConn {
 /// RemoteXPC services can run natively inside the active CDTunnel router.
 struct CdTcpRw {
     conn: Mutex<CdTcpConn>,
+    /// Fires at the next retransmit / zero-window-probe deadline so a silent peer cannot
+    /// leave the task parked forever.
+    timer: Option<Pin<Box<tokio::time::Sleep>>>,
+}
+
+/// Arms `timer` to wake the task after `after` (the value `check_retransmit_or_zwp` returns).
+fn arm_tcp_timer(timer: &mut Option<Pin<Box<tokio::time::Sleep>>>, cx: &mut Context<'_>, after: Option<Duration>) {
+    use std::future::Future as _;
+    let Some(after) = after else { return };
+    if tokio::runtime::Handle::try_current().is_err() {
+        cx.waker().wake_by_ref();
+        return;
+    }
+    let deadline = tokio::time::Instant::now() + after;
+    let t = timer.get_or_insert_with(|| Box::pin(tokio::time::sleep_until(deadline)));
+    t.as_mut().reset(deadline);
+    if t.as_mut().poll(cx).is_ready() {
+        cx.waker().wake_by_ref();
+    }
 }
 
 impl std::fmt::Debug for CdTcpRw {
@@ -2033,6 +2053,7 @@ impl CdTcpRw {
     fn new(conn: CdTcpConn) -> Self {
         Self {
             conn: Mutex::new(conn),
+            timer: None,
         }
     }
 }
@@ -2043,7 +2064,8 @@ impl tokio::io::AsyncRead for CdTcpRw {
         cx: &mut Context<'_>,
         buf: &mut tokio::io::ReadBuf<'_>,
     ) -> Poll<std::io::Result<()>> {
-        let mut guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let this = self.get_mut();
+        let mut guard = this.conn.lock().unwrap_or_else(|e| e.into_inner());
         if let Err(e) = guard.drain_nonblocking_for_async() {
             if guard.rx_buf.is_empty() {
                 return Poll::Ready(Err(std::io::Error::new(
@@ -2056,7 +2078,7 @@ impl tokio::io::AsyncRead for CdTcpRw {
             let _ = guard.check_retransmit_or_zwp(Instant::now(), false)?;
         }
         if !guard.rx_buf.is_empty() {
-            let n = guard.rx_buf.len().min(buf.unfilled_mut().len());
+            let n = guard.rx_buf.len().min(buf.remaining());
             buf.put_slice(&guard.rx_buf[..n]);
             guard.rx_buf.drain(..n);
             return Poll::Ready(Ok(()));
@@ -2081,7 +2103,7 @@ impl tokio::io::AsyncRead for CdTcpRw {
             if let Ok(mut wslot) = guard.read_waker.lock() {
                 *wslot = None;
             }
-            let n = guard.rx_buf.len().min(buf.unfilled_mut().len());
+            let n = guard.rx_buf.len().min(buf.remaining());
             buf.put_slice(&guard.rx_buf[..n]);
             guard.rx_buf.drain(..n);
             return Poll::Ready(Ok(()));
@@ -2092,6 +2114,12 @@ impl tokio::io::AsyncRead for CdTcpRw {
             }
             return Poll::Ready(Ok(()));
         }
+        let next = if guard.unacked.is_empty() {
+            None
+        } else {
+            guard.check_retransmit_or_zwp(Instant::now(), false)?
+        };
+        arm_tcp_timer(&mut this.timer, cx, next);
         Poll::Pending
     }
 }
@@ -2105,7 +2133,8 @@ impl tokio::io::AsyncWrite for CdTcpRw {
         if buf.is_empty() {
             return Poll::Ready(Ok(0));
         }
-        let mut guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let this = self.get_mut();
+        let mut guard = this.conn.lock().unwrap_or_else(|e| e.into_inner());
         guard
             .drain_nonblocking_for_async()
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::ConnectionReset, e))?;
@@ -2148,12 +2177,14 @@ impl tokio::io::AsyncWrite for CdTcpRw {
             }
             return Poll::Ready(Ok(sent_retry));
         }
-        let _ = guard.check_retransmit_or_zwp(Instant::now(), true)?;
+        let next = guard.check_retransmit_or_zwp(Instant::now(), true)?;
+        arm_tcp_timer(&mut this.timer, cx, next);
         Poll::Pending
     }
 
     fn poll_flush(self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<std::io::Result<()>> {
-        let mut guard = self.conn.lock().unwrap_or_else(|e| e.into_inner());
+        let this = self.get_mut();
+        let mut guard = this.conn.lock().unwrap_or_else(|e| e.into_inner());
         guard
             .drain_nonblocking_for_async()
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::ConnectionReset, e))?;
@@ -2188,7 +2219,8 @@ impl tokio::io::AsyncWrite for CdTcpRw {
                 "TCP peer closed before ACK flush completed",
             )));
         }
-        let _ = guard.check_retransmit_or_zwp(Instant::now(), false)?;
+        let next = guard.check_retransmit_or_zwp(Instant::now(), false)?;
+        arm_tcp_timer(&mut this.timer, cx, next);
         Poll::Pending
     }
 
@@ -2201,6 +2233,12 @@ struct CdTunnelRsdProvider {
     router: Arc<CdTunnelRouter>,
 }
 
+impl std::fmt::Debug for CdTunnelRsdProvider {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("CdTunnelRsdProvider")
+    }
+}
+
 impl idevice::provider::RsdProvider for CdTunnelRsdProvider {
     async fn connect_to_service_port(
         &mut self,
@@ -2210,7 +2248,7 @@ impl idevice::provider::RsdProvider for CdTunnelRsdProvider {
             .router
             .connect_tcp(port)
             .await
-            .map_err(|e| idevice::IdeviceError::Io(std::io::Error::other(e)))?;
+            .map_err(|e| idevice::IdeviceError::Socket(std::io::Error::other(e)))?;
         Ok(Box::new(CdTcpRw::new(conn)))
     }
 }
@@ -2261,6 +2299,7 @@ fn rsd_handshake_from_peer_info(peer_info: &XpcVal) -> idevice::rsd::RsdHandshak
         .to_string();
     idevice::rsd::RsdHandshake {
         services,
+        properties: HashMap::new(),
         protocol_version: 7,
         uuid,
     }
@@ -4292,12 +4331,7 @@ async fn run_physical_usb_display_async_ex(
         .server_address
         .parse()
         .map_err(|_| format!("invalid server IPv6: {}", info.server_address))?;
-    let mut adapter = proxy
-        .create_software_tunnel()
-        .map_err(|e| format!("CDTunnel adapter failed: {e}"))?;
-    let raw_tunnel = adapter
-        .take_tunnel_stream()
-        .ok_or_else(|| "CDTunnel stream missing".to_string())?;
+    let raw_tunnel = proxy.into_tunnel().into_inner();
 
     run_physical_tunnel_display_async(
         raw_tunnel,
@@ -4333,7 +4367,7 @@ async fn run_physical_wifi_lockdown_proxy(
     crate::wifi::configure_low_latency_tokio_tcp(&stream);
 
     let mut lockdown = LockdownClient::new(Idevice::new(Box::new(stream), "iphone-link"));
-    let pairing_opt = PairingFile::load_from_lockdown_dir(udid);
+    let pairing_opt = crate::idevice_ext::load_pairing_from_lockdown_dir(udid);
     if let Some(ref pf) = pairing_opt {
         lockdown
             .start_session(pf)
@@ -4365,18 +4399,18 @@ async fn run_physical_wifi_lockdown_proxy(
     #[cfg(not(windows))]
     let raw_sock: Option<usize> = None;
 
-    let svc_rw: Box<dyn idevice::ReadWrite> = if ssl {
+    let mut svc_dev = Idevice::new(Box::new(svc_tcp), "iphone-link");
+    if ssl {
         let pf = pairing_opt.ok_or_else(|| {
             "PairingFile Lockdown untuk iPhone tidak ditemukan. Hubungkan USB sekali lalu ketuk Trust.".to_string()
         })?;
-        idevice::tls::upgrade_client_tls(Box::new(svc_tcp), &pf)
+        svc_dev
+            .start_session(&pf, false)
             .await
-            .map_err(|e| format!("TLS CoreDeviceProxy Wi-Fi gagal: {e}"))?
-    } else {
-        Box::new(svc_tcp)
-    };
+            .map_err(|e| format!("TLS CoreDeviceProxy Wi-Fi gagal: {e}"))?;
+    }
 
-    let proxy = CoreDeviceProxy::new(Idevice::new(svc_rw, "iphone-link"))
+    let proxy = CoreDeviceProxy::new(svc_dev)
         .await
         .map_err(|e| format!("CoreDeviceProxy handshake Wi-Fi gagal: {e}"))?;
     let info = proxy.tunnel_info().clone();
@@ -4388,12 +4422,7 @@ async fn run_physical_wifi_lockdown_proxy(
         .server_address
         .parse()
         .map_err(|_| format!("invalid server IPv6: {}", info.server_address))?;
-    let mut adapter = proxy
-        .create_software_tunnel()
-        .map_err(|e| format!("CDTunnel adapter Wi-Fi failed: {e}"))?;
-    let raw_tunnel = adapter
-        .take_tunnel_stream()
-        .ok_or_else(|| "CDTunnel stream Wi-Fi missing".to_string())?;
+    let raw_tunnel = proxy.into_tunnel().into_inner();
     Ok((raw_tunnel, src_ip, dst_ip, info.server_rsd_port, raw_sock))
 }
 
@@ -5594,7 +5623,7 @@ mod tests {
                 if q.is_empty() {
                     return Poll::Pending;
                 }
-                let max_take = buf.unfilled_mut().len().min(q.len());
+                let max_take = buf.remaining().min(q.len());
                 let mut tmp = Vec::with_capacity(max_take);
                 for _ in 0..max_take {
                     if let Some(b) = q.pop_front() {
@@ -5959,7 +5988,7 @@ mod tests {
                 if q.is_empty() {
                     return Poll::Pending;
                 }
-                let max_take = buf.unfilled_mut().len().min(q.len());
+                let max_take = buf.remaining().min(q.len());
                 let mut tmp = Vec::with_capacity(max_take);
                 for _ in 0..max_take {
                     if let Some(b) = q.pop_front() {
@@ -6310,7 +6339,7 @@ mod tests {
                 if q.is_empty() {
                     return Poll::Pending;
                 }
-                let take = 7usize.min(q.len()).min(buf.unfilled_mut().len());
+                let take = 7usize.min(q.len()).min(buf.remaining());
                 let mut tmp = Vec::with_capacity(take);
                 for _ in 0..take {
                     if let Some(b) = q.pop_front() {
@@ -6576,7 +6605,7 @@ mod tests {
 
     #[test]
     fn test_tahap248_m6_multi_model_sps_trail_n_h264_random_session_9022_and_ios_route() {
-        use idevice::core_device::{
+        use crate::media_rtp::{
             build_avcc_record, h264_codec_string_from_sps, H264Depacketizer,
         };
         use crate::link::{resolve_ios_mirror_route, IosMirrorRoute};
@@ -6689,6 +6718,7 @@ mod tests {
         assert_eq!(resolve_ios_mirror_route(""), IosMirrorRoute::CoreDeviceNativeHevc);
     }
 
+    #[cfg(windows)] // WSAPoll / timeBeginPeriod
     #[test]
     fn test_tahap281_cdtunnel_wsapoll_wakeup_and_tx_coalescing() {
         use std::io::Write;
@@ -7071,19 +7101,22 @@ mod tests {
         impl tokio::io::AsyncRead for TestTunnelDuplex {
             fn poll_read(
                 self: Pin<&mut Self>,
-                _cx: &mut Context<'_>,
+                cx: &mut Context<'_>,
                 buf: &mut tokio::io::ReadBuf<'_>,
             ) -> Poll<std::io::Result<()>> {
                 if self.closed.load(Ordering::Relaxed) {
                     return Poll::Ready(Ok(()));
                 }
+                // The peer thread has no waker to call, so re-poll until bytes arrive.
                 let Ok(mut q) = self.rx_buf.lock() else {
+                    cx.waker().wake_by_ref();
                     return Poll::Pending;
                 };
                 if q.is_empty() {
+                    cx.waker().wake_by_ref();
                     return Poll::Pending;
                 }
-                let max_take = buf.unfilled_mut().len().min(q.len());
+                let max_take = buf.remaining().min(q.len());
                 let mut tmp = Vec::with_capacity(max_take);
                 for _ in 0..max_take {
                     if let Some(b) = q.pop_front() {

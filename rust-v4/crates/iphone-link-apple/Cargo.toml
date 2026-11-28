@@ -1,30 +1,23 @@
 [package]
 name = "iphone-link-apple"
-version = "5.0.2"
+version = "5.1.0"
 edition = "2021"
 
 [dependencies]
-idevice = { version = "=0.1.68", path = "../../vendor/idevice", default-features = false, features = [
-    "ring",
-    "amfi",
-    "usbmuxd",
-    "core_device_proxy",
-    "tunnel_tcp_stack",
-    "rsd",
-    "display_stream",
-    "mobile_image_mounter",
-    "tss",
-    "cryptexd",
-    "remote_pairing",
-    "springboardservices",
-    "notification_proxy",
-    "house_arrest",
-    "installation_proxy",
-] }
+base64 = "0.22"
+uuid = "1"
+idevice = { workspace = true }
 iphone-link-audio = { path = "../iphone-link-audio" }
 iphone-link-video = { path = "../iphone-link-video" }
-tokio = { version = "1", path = "../../vendor/tokio", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util"] }
-plist = { version = "1.7", path = "../../vendor/plist" }
-serde = { version = "1.0", path = "../../vendor/serde", features = ["derive"] }
-serde_json = { version = "1.0", path = "../../vendor/serde_json" }
-tracing = { version = "0.1", path = "../../vendor/tracing" }
+tokio = { workspace = true }
+plist = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+tracing = { workspace = true }
+
+# Portable replacements for the Windows CNG / FFmpeg-DLL paths (ring and aes are already in the tree via idevice/rustls).
+[target.'cfg(not(windows))'.dependencies]
+iphone-link-win32-stubs = { path = "../iphone-link-win32-stubs" }
+ring = "0.17"
+aes = "0.8"
+iphone-link-ffmpeg = { path = "../iphone-link-ffmpeg" }

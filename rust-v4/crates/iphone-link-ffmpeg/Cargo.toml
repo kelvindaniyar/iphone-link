@@ -1,0 +1,8 @@
+[package]
+name = "iphone-link-ffmpeg"
+version = "5.1.0"
+edition = "2021"
+description = "Runtime (dlopen) bindings to the system FFmpeg libraries for the Linux build."
+
+[target.'cfg(unix)'.dependencies]
+libloading = "0.8"

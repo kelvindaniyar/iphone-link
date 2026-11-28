@@ -79,7 +79,7 @@ const TPM_RETURNCMD: u32 = 0x0100;
 const TPM_NONOTIFY: u32 = 0x0080;
 
 unsafe fn resolve_proc(module: &str, name: &[u8]) -> Option<*mut c_void> {
-    #[link(name = "kernel32")]
+    #[cfg_attr(windows, link(name = "kernel32"))]
     extern "system" {
         fn GetModuleHandleW(lpModuleName: *const u16) -> *mut c_void;
         fn GetProcAddress(hModule: *mut c_void, lpProcName: *const i8) -> *mut c_void;

@@ -1,4 +1,5 @@
-//! USB connection via Apple Mobile Device Service (usbmuxd on 127.0.0.1:27015).
+//! USB device listing via usbmuxd: Apple Mobile Device Service on Windows (127.0.0.1:27015),
+//! the `usbmuxd` daemon socket (`/var/run/usbmuxd`) on Linux/macOS.
 
 use std::io::{Read, Write};
 use std::net::{SocketAddr, TcpStream};
@@ -7,6 +8,54 @@ use std::time::Duration;
 use crate::models::{resolve_apple_model, series_name_from_udid};
 
 pub const USBMUX_DEFAULT_PORT: u16 = 27015;
+#[cfg(unix)]
+pub const USBMUX_DEFAULT_SOCKET: &str = "/var/run/usbmuxd";
+
+/// A connected usbmuxd control stream (TCP or Unix socket).
+pub trait MuxStream: Read + Write + Send {}
+impl<T: Read + Write + Send> MuxStream for T {}
+
+/// Connects to usbmuxd at `USBMUXD_SOCKET_ADDRESS` (`host:port`, or a socket path on Unix)
+/// or the platform default, applying `timeout` to connect (TCP), reads and writes.
+pub fn connect_usbmuxd(timeout: Duration) -> std::io::Result<Box<dyn MuxStream>> {
+    let env = std::env::var("USBMUXD_SOCKET_ADDRESS")
+        .ok()
+        .map(|s| s.trim().to_string())
+        .filter(|s| !s.is_empty());
+    let tcp = |addr: SocketAddr| -> std::io::Result<Box<dyn MuxStream>> {
+        let s = TcpStream::connect_timeout(&addr, timeout)?;
+        let _ = s.set_nodelay(true);
+        s.set_read_timeout(Some(timeout))?;
+        s.set_write_timeout(Some(timeout))?;
+        Ok(Box::new(s))
+    };
+    if let Some(addr) = env.as_deref().and_then(|s| s.parse::<SocketAddr>().ok()) {
+        return tcp(addr);
+    }
+    #[cfg(unix)]
+    {
+        let path = env.unwrap_or_else(|| USBMUX_DEFAULT_SOCKET.to_string());
+        let s = std::os::unix::net::UnixStream::connect(path)?;
+        s.set_read_timeout(Some(timeout))?;
+        s.set_write_timeout(Some(timeout))?;
+        Ok(Box::new(s))
+    }
+    #[cfg(not(unix))]
+    tcp(SocketAddr::from(([127, 0, 0, 1], USBMUX_DEFAULT_PORT)))
+}
+
+/// True when the usbmuxd service accepts connections.
+pub fn usbmuxd_reachable(timeout: Duration) -> bool {
+    connect_usbmuxd(timeout).is_ok()
+}
+
+/// True when a usbmuxd binary is installed (Debian-family usbmuxd only runs while an iPhone is plugged in).
+#[cfg(unix)]
+pub fn usbmuxd_installed() -> bool {
+    ["/usr/sbin/usbmuxd", "/usr/bin/usbmuxd", "/usr/local/sbin/usbmuxd", "/usr/local/bin/usbmuxd"]
+        .iter()
+        .any(|p| std::path::Path::new(p).exists())
+}
 pub const USBMUX_HEADER_SIZE: usize = 16;
 pub const USBMUX_PROTO_PLIST: u32 = 8;
 pub const USBMUX_VERSION_1: u32 = 1;
@@ -85,24 +134,16 @@ pub fn extract_xml_integer(xml: &str, key: &str) -> Option<u32> {
     after_key[val_start..val_start + int_close].trim().parse().ok()
 }
 
-/// Query usbmuxd on `USBMUXD_SOCKET_ADDRESS` (default 127.0.0.1:27015) for connected USB devices.
+/// Query usbmuxd (see [`connect_usbmuxd`]) for connected USB devices.
 /// If usbmuxd is not running or no devices attached, gracefully returns Ok(vec![]) within timeout.
 pub fn list_connected_usb_devices(timeout: Duration) -> Result<Vec<ConnectedAppleDevice>, AppleError> {
-    let addr: SocketAddr = std::env::var("USBMUXD_SOCKET_ADDRESS")
-        .ok()
-        .and_then(|s| s.trim().parse::<SocketAddr>().ok())
-        .unwrap_or_else(|| SocketAddr::from(([127, 0, 0, 1], USBMUX_DEFAULT_PORT)));
-    let mut stream = match TcpStream::connect_timeout(&addr, timeout) {
+    let mut stream = match connect_usbmuxd(timeout) {
         Ok(s) => s,
         Err(_) => {
             // Service not running or unreachable -> return empty list gracefully
             return Ok(Vec::new());
         }
     };
-
-    let _ = stream.set_nodelay(true);
-    let _ = stream.set_read_timeout(Some(timeout));
-    let _ = stream.set_write_timeout(Some(timeout));
 
     let xml_req = b"<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n\
 <!DOCTYPE plist PUBLIC \"-//Apple//DTD PLIST 1.0//EN\" \"http://www.apple.com/DTDs/PropertyList-1.0.dtd\">\n\
@@ -133,6 +174,10 @@ pub fn list_connected_usb_devices(timeout: Duration) -> Result<Vec<ConnectedAppl
     }
 
     let payload_len = (total_len as usize) - USBMUX_HEADER_SIZE;
+    // A device list is a few KB; refuse absurd lengths instead of allocating them.
+    if payload_len > 4 << 20 {
+        return Ok(Vec::new());
+    }
     let mut payload = vec![0u8; payload_len];
     if stream.read_exact(&mut payload).is_err() {
         return Ok(Vec::new());
@@ -204,6 +249,42 @@ mod tests {
         );
         assert_eq!(extract_xml_integer(xml, "DeviceID"), Some(12));
         assert_eq!(extract_xml_string(xml, "NonExistent"), None);
+    }
+
+    /// Linux path: usbmuxd over a Unix socket, answering like the real daemon.
+    #[cfg(unix)]
+    #[test]
+    fn lists_devices_over_unix_socket_usbmuxd() {
+        use std::os::unix::net::UnixListener;
+        let _guard = crate::link::tests::MOCK_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let dir = std::env::temp_dir().join(format!("ipl-usbmuxd-test-{}", std::process::id()));
+        let _ = std::fs::create_dir_all(&dir);
+        let sock = dir.join("usbmuxd");
+        let _ = std::fs::remove_file(&sock);
+        let listener = UnixListener::bind(&sock).expect("bind unix socket");
+        let srv = std::thread::spawn(move || {
+            let (mut s, _) = listener.accept().unwrap();
+            let mut hdr = [0u8; 16];
+            s.read_exact(&mut hdr).unwrap();
+            let (len, ..) = parse_usbmux_header(&hdr);
+            let mut body = vec![0u8; len as usize - 16];
+            s.read_exact(&mut body).unwrap();
+            assert!(String::from_utf8_lossy(&body).contains("ListDevices"));
+            let resp = b"<?xml version=\"1.0\"?><plist version=\"1.0\"><dict><key>DeviceList</key><array><dict>\
+<key>DeviceID</key><integer>7</integer><key>MessageType</key><string>Attached</string><key>Properties</key><dict>\
+<key>ConnectionType</key><string>USB</string><key>DeviceID</key><integer>7</integer><key>ProductID</key><integer>4776</integer>\
+<key>SerialNumber</key><string>00008150-000A11CE0000001E</string></dict></dict></array></dict></plist>";
+            s.write_all(&build_usbmux_packet(resp, 1)).unwrap();
+        });
+        std::env::set_var("USBMUXD_SOCKET_ADDRESS", &sock);
+        let devs = list_connected_usb_devices(Duration::from_millis(500));
+        std::env::remove_var("USBMUXD_SOCKET_ADDRESS");
+        srv.join().unwrap();
+        let _ = std::fs::remove_dir_all(&dir);
+        let devs = devs.unwrap();
+        assert_eq!(devs.len(), 1, "{devs:?}");
+        assert_eq!(devs[0].serial_udid, "00008150-000A11CE0000001E");
+        assert_eq!(devs[0].device_id, 7);
     }
 
     #[test]

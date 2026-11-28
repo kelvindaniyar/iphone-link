@@ -115,7 +115,7 @@ type FnShowWindow = unsafe extern "system" fn(isize, i32) -> i32;
 type FnSetWindowPos = unsafe extern "system" fn(isize, isize, i32, i32, i32, i32, u32) -> i32;
 type FnSystemParametersInfoW = unsafe extern "system" fn(u32, u32, *mut c_void, u32) -> i32;
 
-#[link(name = "kernel32")]
+#[cfg_attr(windows, link(name = "kernel32"))]
 extern "system" {
     fn GetCurrentProcess() -> *mut c_void;
     fn GetModuleHandleW(lpModuleName: *const u16) -> *mut c_void;
@@ -124,7 +124,7 @@ extern "system" {
     fn FreeLibrary(hLibModule: *mut c_void) -> i32;
 }
 
-#[link(name = "user32")]
+#[cfg_attr(windows, link(name = "user32"))]
 extern "system" {
     fn SetWindowTextW(hWnd: isize, lpString: *const u16) -> i32;
     fn GetWindowLongPtrW(hWnd: isize, nIndex: i32) -> isize;

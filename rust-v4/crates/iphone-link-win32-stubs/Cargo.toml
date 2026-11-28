@@ -1,0 +1,5 @@
+[package]
+name = "iphone-link-win32-stubs"
+version = "5.1.0"
+edition = "2021"
+description = "Failing link-time stand-ins for Win32 symbols so the Windows code paths link on Linux."

@@ -1,5 +1,9 @@
 //! AAC-ELD audio decoder FFI bindings for zlaac.dll, Zero Double Audio controller, and WASAPI jitter buffer.
 
+// Win32 symbols referenced by Windows-only paths resolve to failing stubs off Windows.
+#[cfg(not(windows))]
+extern crate iphone_link_win32_stubs;
+
 pub mod aac_decoder;
 pub mod jitter_buffer;
 pub mod wasapi_output;
@@ -12,10 +16,10 @@ pub use wasapi_output::{
 };
 
 use std::ffi::c_void;
-use std::os::windows::ffi::OsStrExt;
 use std::path::Path;
 
-#[link(name = "kernel32")]
+#[cfg(windows)]
+#[cfg_attr(windows, link(name = "kernel32"))]
 extern "system" {
     fn LoadLibraryW(lpLibFileName: *const u16) -> *mut c_void;
     fn GetProcAddress(hModule: *mut c_void, lpProcName: *const u8) -> *const c_void;
@@ -44,15 +48,19 @@ pub fn patch_aac_eld_cookie(raw: &[u8]) -> Vec<u8> {
 }
 
 /// Convert Path to null-terminated UTF-16 wide string for Win32 API.
+#[cfg(windows)]
 fn to_wide(path: &Path) -> Vec<u16> {
+    use std::os::windows::ffi::OsStrExt;
     path.as_os_str()
         .encode_wide()
         .chain(std::iter::once(0))
         .collect()
 }
 
-/// Native dynamic loader and wrapper for zlaac.dll.
+/// Native dynamic loader and wrapper for zlaac.dll (Windows) or the system FFmpeg (Linux),
+/// exposing the same C ABI: `decode` takes the output capacity in frames and returns frames.
 pub struct ZlAacLib {
+    #[cfg(windows)]
     h_module: *mut c_void,
     pub open: ZlAacOpen,
     pub decode: ZlAacDecode,
@@ -63,6 +71,7 @@ pub struct ZlAacLib {
 unsafe impl Send for ZlAacLib {}
 unsafe impl Sync for ZlAacLib {}
 
+#[cfg(windows)]
 impl ZlAacLib {
     pub fn load(dll_path: &Path) -> Result<Self, String> {
         if !dll_path.exists() {
@@ -96,6 +105,62 @@ impl ZlAacLib {
     }
 }
 
+#[cfg(not(windows))]
+impl ZlAacLib {
+    /// Loads the system FFmpeg; `_dll_path` is ignored (kept for API parity with Windows).
+    pub fn load(_dll_path: &Path) -> Result<Self, String> {
+        iphone_link_ffmpeg::avcodec_version()?;
+        Ok(Self {
+            open: zlaac_ffmpeg::open,
+            decode: zlaac_ffmpeg::decode,
+            close: zlaac_ffmpeg::close,
+            version: zlaac_ffmpeg::version,
+        })
+    }
+}
+
+/// zlaac-compatible C ABI over `iphone_link_ffmpeg::AacDecoder`.
+#[cfg(not(windows))]
+mod zlaac_ffmpeg {
+    use iphone_link_ffmpeg::AacDecoder;
+    use std::ffi::c_void;
+
+    pub unsafe extern "C" fn open(asc: *const u8, len: i32, _in_rate: i32, ch: i32, out_rate: i32) -> *mut c_void {
+        if asc.is_null() || len <= 0 || out_rate <= 0 {
+            return std::ptr::null_mut();
+        }
+        let asc = std::slice::from_raw_parts(asc, len as usize);
+        match AacDecoder::open(asc, ch.clamp(1, 2) as u16, out_rate as u32) {
+            Ok(d) => Box::into_raw(Box::new(d)) as *mut c_void,
+            Err(_) => std::ptr::null_mut(),
+        }
+    }
+
+    pub unsafe extern "C" fn decode(h: *mut c_void, au: *const u8, len: i32, out: *mut i16, cap_frames: i32) -> i32 {
+        if h.is_null() || au.is_null() || out.is_null() || len < 0 || cap_frames < 0 {
+            return -1;
+        }
+        let dec = &mut *(h as *mut AacDecoder);
+        let au = std::slice::from_raw_parts(au, len as usize);
+        let out = std::slice::from_raw_parts_mut(out, cap_frames as usize * dec.out_channels() as usize);
+        match dec.decode(au, out) {
+            Ok(frames) => frames as i32,
+            Err(_) => -2,
+        }
+    }
+
+    pub unsafe extern "C" fn close(h: *mut c_void) {
+        if !h.is_null() {
+            drop(Box::from_raw(h as *mut AacDecoder));
+        }
+    }
+
+    pub unsafe extern "C" fn version() -> u32 {
+        iphone_link_ffmpeg::avcodec_version().unwrap_or(0)
+    }
+}
+
+#[cfg(windows)]
 impl Drop for ZlAacLib {
     fn drop(&mut self) {
         if !self.h_module.is_null() {
@@ -203,7 +268,8 @@ impl NativeRustAudioPipeline {
         channels: u16,
     ) -> Result<Self, String> {
         let decoder = match zlaac_dll_path {
-            Some(p) if p.exists() => Some(AacEldDecoder::new(p, sample_rate, channels)?),
+            // Linux decodes through the system FFmpeg, so no DLL file has to exist.
+            Some(p) if cfg!(not(windows)) || p.exists() => Some(AacEldDecoder::new(p, sample_rate, channels)?),
             _ => None,
         };
         let jitter_buffer = AdaptiveAudioBuffer::new(preset);
@@ -318,6 +384,8 @@ mod tests {
         assert!(res.is_ok() || res.is_err());
     }
 
+    // The bridge is a WinRT Bluetooth A2DP sink; on Linux BlueZ/PipeWire provide that role.
+    #[cfg(windows)]
     #[test]
     fn test_tahap239_pc_audio_bridge_start_stop() {
         let (ok, detail) = start_global_pc_audio_bridge();
@@ -396,7 +464,7 @@ mod winrt_a2dp {
         data4: [0x83, 0xBB, 0xD7, 0x5B, 0xAE, 0x4E, 0xA9, 0x9E],
     };
 
-    #[link(name = "user32")]
+    #[cfg_attr(windows, link(name = "user32"))]
     extern "system" {
         fn PeekMessageW(
             lp_msg: *mut WinMsg,
@@ -1163,6 +1231,8 @@ fn start_global_pc_audio_bridge_impl(
                     )
                 };
             #[cfg(not(windows))]
+            let loopback_test = false;
+            #[cfg(not(windows))]
             let (a2dp_summary, a2dp_really_opened, _bt_devs_found, opened_dev_name, found_names) = {
                 let _ = (&pref_name_owned, &pref_model_owned, &pref_mac_owned);
                 ("wasapi-null".to_string(), false, 0usize, String::new(), String::new())
@@ -1209,6 +1279,7 @@ fn start_global_pc_audio_bridge_impl(
             let _ = ready_tx.send((truly_active, detail));
 
             if truly_active {
+                #[cfg(windows)]
                 let mut liveness_ticks: u32 = 0;
                 while !stop_worker.load(std::sync::atomic::Ordering::Relaxed) {
                     #[cfg(windows)]

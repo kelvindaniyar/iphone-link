@@ -10,7 +10,7 @@ use crate::d3d11_context::{
     D3D11_USAGE_DYNAMIC,
 };
 
-#[link(name = "kernel32")]
+#[cfg_attr(windows, link(name = "kernel32"))]
 extern "system" {
     fn LoadLibraryW(lpLibFileName: *const u16) -> *mut c_void;
     fn GetProcAddress(hModule: *mut c_void, lpProcName: *const u8) -> *const c_void;
@@ -1228,6 +1228,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap280_d3d11_hd_nv12_shader_compiles_and_binds_real_nv12_srv() {
         let gpu = LiveD3d11Gpu::new().expect("LiveD3d11Gpu");
         let (vs, ps) = compile_hd_nv12_shaders_cached().expect("d3dcompiler_47 compile");
@@ -1244,6 +1245,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap280_bt709_studio_to_full_srgb_color_accuracy_zero_washout() {
         let gpu = LiveD3d11Gpu::new().expect("LiveD3d11Gpu");
         let mut sh = HdNv12ShaderRenderer::new(&gpu).expect("HdNv12ShaderRenderer");
@@ -1297,6 +1299,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap280_four_way_rotation_0_90cw_180_270cw_exact_corner_mapping() {
         let gpu = LiveD3d11Gpu::new().expect("LiveD3d11Gpu");
         let mut sh = HdNv12ShaderRenderer::new(&gpu).expect("HdNv12ShaderRenderer");
@@ -1354,6 +1357,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap280_non_mod16_994x2160_inside_1008x2160_zero_padding_bleed() {
         let gpu = LiveD3d11Gpu::new().expect("LiveD3d11Gpu");
         let mut sh = HdNv12ShaderRenderer::new(&gpu).expect("HdNv12ShaderRenderer");
@@ -1403,6 +1407,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap280_adaptive_2_34x_downscale_preserves_1px_hairlines_without_aliasing_drop() {
         let gpu = LiveD3d11Gpu::new().expect("LiveD3d11Gpu");
         let mut sh = HdNv12ShaderRenderer::new(&gpu).expect("HdNv12ShaderRenderer");
@@ -1495,6 +1500,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap281_luma_only_cas_lifts_text_contrast_zero_color_shift_zero_halo() {
         let gpu = LiveD3d11Gpu::new().expect("LiveD3d11Gpu");
         let mut sh = HdNv12ShaderRenderer::new(&gpu).expect("HdNv12ShaderRenderer");
