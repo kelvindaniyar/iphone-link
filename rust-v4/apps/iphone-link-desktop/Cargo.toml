@@ -23,3 +23,5 @@ iphone-link-win32-stubs = { path = "../../crates/iphone-link-win32-stubs" }
 
 [target.'cfg(unix)'.dependencies]
 iphone-link-ffmpeg = { path = "../../crates/iphone-link-ffmpeg" }
+# Same crate and version Slint's winit backend already links for its own clipboard.
+arboard = { version = "3.7", default-features = false }

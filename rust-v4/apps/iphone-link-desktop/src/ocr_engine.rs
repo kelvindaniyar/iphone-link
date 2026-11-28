@@ -4703,6 +4703,7 @@ extern "system" {
     fn GlobalUnlock(hmem: *mut c_void) -> i32;
 }
 
+#[cfg(windows)]
 unsafe fn open_clipboard_with_retry() -> bool {
     for attempt in 0..10u64 {
         if OpenClipboard(ptr::null_mut()) != 0 {
@@ -4713,6 +4714,7 @@ unsafe fn open_clipboard_with_retry() -> bool {
     false
 }
 
+#[cfg(windows)]
 pub fn read_win32_clipboard() -> Option<String> {
     unsafe {
         if !open_clipboard_with_retry() {
@@ -4743,6 +4745,7 @@ pub fn read_win32_clipboard() -> Option<String> {
     }
 }
 
+#[cfg(windows)]
 pub fn write_win32_clipboard(text: &str) -> bool {
     let wide: Vec<u16> = text.encode_utf16().chain(std::iter::once(0)).collect();
     let bytes_len = wide.len() * std::mem::size_of::<u16>();
@@ -4773,6 +4776,33 @@ pub fn write_win32_clipboard(text: &str) -> bool {
 
         !res.is_null()
     }
+}
+
+/// Desktop clipboard outside Windows (X11 selection; GNOME/KDE bridge it to Wayland through
+/// XWayland). One long-lived handle keeps serving copied text for the lifetime of the app.
+#[cfg(not(windows))]
+fn with_system_clipboard<T>(f: impl FnOnce(&mut arboard::Clipboard) -> Option<T>) -> Option<T> {
+    static CLIPBOARD: std::sync::OnceLock<Option<std::sync::Mutex<arboard::Clipboard>>> =
+        std::sync::OnceLock::new();
+    let cell = CLIPBOARD.get_or_init(|| match arboard::Clipboard::new() {
+        Ok(c) => Some(std::sync::Mutex::new(c)),
+        Err(e) => {
+            eprintln!("iPhone Link: clipboard unavailable: {e}");
+            None
+        }
+    });
+    let mut guard = cell.as_ref()?.lock().unwrap_or_else(|e| e.into_inner());
+    f(&mut guard)
+}
+
+#[cfg(not(windows))]
+pub fn read_win32_clipboard() -> Option<String> {
+    with_system_clipboard(|c| c.get_text().ok())
+}
+
+#[cfg(not(windows))]
+pub fn write_win32_clipboard(text: &str) -> bool {
+    with_system_clipboard(|c| c.set_text(text.to_owned()).ok()).is_some()
 }
 
 pub fn get_clipboard_sequence_number() -> u32 {
@@ -5903,6 +5933,18 @@ pub static CRATE_GLOBAL_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 #[cfg(test)]
 mod tests {
+    #[cfg(not(windows))]
+    #[test]
+    #[ignore = "needs a desktop session (X11 or XWayland)"]
+    fn linux_clipboard_round_trip() {
+        let marker = format!("iphone-link-clipboard-{}", std::process::id());
+        assert!(write_win32_clipboard(&marker));
+        assert_eq!(read_win32_clipboard().as_deref(), Some(marker.as_str()));
+        if let Ok(secs) = std::env::var("IPHONE_LINK_CLIPBOARD_HOLD_SECS") {
+            std::thread::sleep(std::time::Duration::from_secs(secs.parse().unwrap_or(0)));
+        }
+    }
+
     use super::*;
     use super::CRATE_GLOBAL_TEST_LOCK as OCR_TEST_LOCK;
     use crate::link_grabber::{extract_and_normalize_links, is_strict_https_social_url};
