@@ -397,11 +397,16 @@ extern "system" {
     fn CloseHandle(hObject: *mut c_void) -> i32;
 }
 
-/// RAII handle holding the process-wide Win32 single-instance mutex until shutdown.
+/// RAII guard holding the process-wide single-instance lock until shutdown: a named Win32 mutex,
+/// or an advisory `flock` on Unix (released by the kernel even if the process crashes).
 pub struct SingleInstanceGuard {
+    #[cfg(windows)]
     handle: *mut c_void,
+    #[cfg(not(windows))]
+    _lock: Option<fs::File>,
 }
 
+#[cfg(windows)]
 impl Drop for SingleInstanceGuard {
     fn drop(&mut self) {
         if !self.handle.is_null() {
@@ -431,6 +436,7 @@ pub fn register_restore_window_message() -> u32 {
 
 /// Attempts to create a named Win32 mutex. Returns `(Some(guard), false)` if this process is
 /// the first owner, `(None, true)` if `ERROR_ALREADY_EXISTS (183)`, or `(None, false)` on OS error.
+#[cfg(windows)]
 pub fn try_create_named_mutex(mutex_name: &str) -> (Option<SingleInstanceGuard>, bool) {
     let name_w = to_wide_null(mutex_name);
     unsafe {
@@ -463,6 +469,7 @@ pub fn find_existing_main_window() -> *mut c_void {
 /// Tahap 245 Pilar 2: Enforces single-instance execution via `CreateMutexW`.
 /// If another instance is already active, restores & focuses its existing HWND (even if
 /// minimized or hidden in the System Tray) and returns `None` so this process exits in `< 15 ms`.
+#[cfg(windows)]
 pub fn acquire_single_instance_or_restore_existing() -> Option<SingleInstanceGuard> {
     let wm_restore = register_restore_window_message();
     let (guard_opt, already_exists) = try_create_named_mutex(SINGLE_INSTANCE_MUTEX_NAME);
@@ -493,6 +500,44 @@ pub fn acquire_single_instance_or_restore_existing() -> Option<SingleInstanceGua
         }
     }
     None
+}
+
+/// Unix: `None` only when another instance holds the lock. Any other failure starts the app anyway,
+/// since a broken runtime dir must not make the launcher exit silently.
+#[cfg(not(windows))]
+pub fn acquire_single_instance_or_restore_existing() -> Option<SingleInstanceGuard> {
+    let path = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(iphone_link_apple::app_paths::unified_localappdata_dir)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("iphone-link.lock");
+    acquire_single_instance_lock(&path)
+}
+
+#[cfg(not(windows))]
+fn acquire_single_instance_lock(path: &Path) -> Option<SingleInstanceGuard> {
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let file = match fs::OpenOptions::new().create(true).truncate(false).write(true).open(path) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("iPhone Link: single-instance lock {} unavailable ({e}); continuing", path.display());
+            return Some(SingleInstanceGuard { _lock: None });
+        }
+    };
+    match file.try_lock() {
+        Ok(()) => Some(SingleInstanceGuard { _lock: Some(file) }),
+        Err(fs::TryLockError::WouldBlock) => {
+            eprintln!("iPhone Link is already running; close it first or pass --allow-multi.");
+            None
+        }
+        Err(fs::TryLockError::Error(e)) => {
+            eprintln!("iPhone Link: single-instance lock failed ({e}); continuing");
+            Some(SingleInstanceGuard { _lock: None })
+        }
+    }
 }
 
 /// Restores the main window from minimized or System Tray and reliably raises it to foreground
@@ -3300,9 +3345,20 @@ mod tests {
         assert_eq!((r_land_o.width(), r_land_o.height()), (1200, 468));
     }
 
+    #[cfg(not(windows))]
     #[test]
+    fn unix_single_instance_lock_blocks_second_launch_until_released() {
+        let path = std::env::temp_dir().join(format!("iphone-link-test-{}.lock", std::process::id()));
+        let first = acquire_single_instance_lock(&path);
+        assert!(first.as_ref().is_some_and(|g| g._lock.is_some()), "first launch must own the lock");
+        assert!(acquire_single_instance_lock(&path).is_none(), "second launch must be refused");
+        drop(first);
+        assert!(acquire_single_instance_lock(&path).is_some(), "lock must be free after exit");
+        let _ = fs::remove_file(&path);
+    }
 
-    #[cfg_attr(not(windows), ignore = "Win32 named mutex, Windows-only")]
+    #[cfg(windows)]
+    #[test]
     fn test_tahap245_single_instance_mutex_and_restore_message() {
         let unique_name = format!(
             "Local\\iPhoneLink_UnitTest_SingleInstance_{}",
