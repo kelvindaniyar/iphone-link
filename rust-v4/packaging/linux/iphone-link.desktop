@@ -1,0 +1,10 @@
+[Desktop Entry]
+Type=Application
+Name=iPhone Link
+GenericName=iPhone Screen Mirroring
+Comment=Mirror and control your iPhone over USB or Wi-Fi
+Exec=iphone-link %U
+Icon=iphone-link
+Terminal=false
+Categories=Utility;
+Keywords=iPhone;iOS;mirror;screen;airplay;
