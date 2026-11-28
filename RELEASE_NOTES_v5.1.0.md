@@ -50,7 +50,7 @@ iphone-link
 |---|---|---:|---|
 | **`iPhone-Link-v5.1.0-Setup.exe`** | *1-Click Offline Installer* Windows | `TODO` | `TODO` |
 | **`iPhone-Link-Win64-Native-Rust-v5.1.0.zip`** | *Portable Archive* Windows | `TODO` | `TODO` |
-| **`iphone-link_5.1.0_amd64.deb`** | Paket Linux (Debian 12+, Ubuntu 22.04+, Mint 21+, Kali) | `9,348,282 B` (`8.92 MB`) | `D47E67D402CFB4D6D443CD3596123F1E327A715B91B0248AD47DFCBD2D7F915A` |
+| **`iphone-link_5.1.0_amd64.deb`** | Paket Linux (Debian 12+, Ubuntu 22.04+, Mint 21+, Kali) | `9,350,212 B` (`8.92 MB`) | `0A2075101CDA9A1B347026E55BD930E67A1A3AF18608A85799DE2F95F8E3460F` |
 
 ---
 
