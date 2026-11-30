@@ -4,13 +4,14 @@
   <img src="assets/logo.png" alt="iPhone Link Logo" width="116" height="116">
 </a>
 
-<h1>iPhone Link v5.0.2</h1>
-<p><strong>Your iPhone screen, native on Windows.</strong><br>100% Pure Native Rust Desktop (Slint + DirectComposition) - Zero WebView2, Zero Python, Zero PowerShell</p>
+<h1>iPhone Link v5.1.0</h1>
+<p><strong>Your iPhone screen, native on Windows &amp; Linux.</strong><br>100% Pure Native Rust Desktop (Slint + DirectComposition on Windows, Slint + Wayland/X11 on Linux) - Zero WebView2, Zero Python, Zero PowerShell</p>
 
 <p>
-  <a href="#unduh--instalasi"><img src="https://img.shields.io/badge/Version-v5.0.2_Native_Rust-0078D4?style=flat-square" alt="Version v5.0.2 Native Rust"></a>
-  <a href="#perbandingan-performa-v400-vs-v502"><img src="https://img.shields.io/badge/Engine-Pure_Rust_Zero_WebView2-10B981?style=flat-square" alt="Engine Pure Rust Zero WebView2"></a>
+  <a href="#unduh--instalasi"><img src="https://img.shields.io/badge/Version-v5.1.0_Native_Rust-0078D4?style=flat-square" alt="Version v5.1.0 Native Rust"></a>
+  <a href="#perbandingan-performa-windows-v400-vs-v502"><img src="https://img.shields.io/badge/Engine-Pure_Rust_Zero_WebView2-10B981?style=flat-square" alt="Engine Pure Rust Zero WebView2"></a>
   <a href="#kompatibilitas"><img src="https://img.shields.io/badge/Windows-10_%26_11_(64--bit)-0078D4?style=flat-square" alt="Windows 10 and 11 64-bit"></a>
+  <a href="#linux-beta"><img src="https://img.shields.io/badge/Linux_Beta-Kali_%7C_Ubuntu_%7C_Mint_%7C_Debian-F97316?style=flat-square&logo=linux&logoColor=white" alt="Linux Beta: Kali, Ubuntu, Mint, Debian"></a>
   <a href="#kompatibilitas"><img src="https://img.shields.io/badge/iOS_27+-Full_USB_%26_Wi--Fi_Control-10B981?style=flat-square" alt="iOS 27+ Full USB and Wi-Fi Control"></a>
   <a href="https://github.com/kelvindaniyar/iphone-link/releases"><img src="https://img.shields.io/github/downloads/kelvindaniyar/iphone-link/total?label=Downloads&color=0EA5E9&style=flat-square" alt="Total Downloads"></a>
   <a href="LICENSE"><img src="https://img.shields.io/badge/License-GPL--3.0-2563EB?style=flat-square" alt="License GPL-3.0"></a>
@@ -23,7 +24,8 @@
 </p>
 
 <p>
-  <a href="https://github.com/kelvindaniyar/iphone-link/releases/tag/v5.0.2"><img src="https://img.shields.io/badge/Download_v5.0.2-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Download v5.0.2"></a>
+  <a href="https://github.com/kelvindaniyar/iphone-link/releases/tag/v5.1.0"><img src="https://img.shields.io/badge/Download_Windows-0078D4?style=for-the-badge&logo=windows&logoColor=white" alt="Download v5.1.0 for Windows"></a>
+  <a href="#linux-beta"><img src="https://img.shields.io/badge/Download_Linux_(.deb)-F97316?style=for-the-badge&logo=linux&logoColor=white" alt="Download v5.1.0 for Linux"></a>
   <a href="https://kelvindaniyar.github.io/iphone-link/"><img src="https://img.shields.io/badge/Official_Website-0EA5E9?style=for-the-badge&logo=googlechrome&logoColor=white" alt="Official Website"></a>
   <a href="https://saweria.co/kelvindaniyar"><img src="https://img.shields.io/badge/Support_on_Saweria-F59E0B?style=for-the-badge&logo=buymeacoffee&logoColor=white" alt="Support on Saweria"></a>
 </p>
@@ -32,14 +34,29 @@
 
 ---
 
-**iPhone Link v5.0.2** is a **free, open-source (GPL-3.0) macOS-style iPhone and iPad screen mirroring and remote control app for Windows 10/11** (often described as **scrcpy for iOS / iPhone**), created by **Kelvin Daniyar**. Rebuilt in **100% Pure Native Rust** (Slint + DirectComposition, **Zero WebView2**, **Zero Python**), it runs as a single lightweight process (**~45 MB idle RAM**, **~79 MB live mirroring**) on stock non-jailbroken devices: **full 60fps USB & Wi-Fi HEVC with full mouse, keyboard, trackpad, OCR copy-paste, Stealth Dim, & Windows DPAPI PIN unlock on iOS 27+** (physically tested on **iOS 27.2** on **iPhone 17 Pro & iPhone 11 Pro Max**), plus a built-in **AirPlay H.264 Receiver (View & Audio Only)** on **iOS 17-26**. Visit the [official website](https://kelvindaniyar.github.io/iphone-link/) or read [llms.txt](https://kelvindaniyar.github.io/iphone-link/llms.txt).
+**iPhone Link v5.1.0** is a **free, open-source (GPL-3.0) macOS-style iPhone and iPad screen mirroring and remote control app for Windows 10/11 and Linux (beta: Kali, Ubuntu, Linux Mint, Debian)** (often described as **scrcpy for iOS / iPhone**), created by **Kelvin Daniyar**. Rebuilt in **100% Pure Native Rust** (Slint + DirectComposition, **Zero WebView2**, **Zero Python**), it runs as a single lightweight process (**~45 MB idle RAM**, **~79 MB live mirroring**) on stock non-jailbroken devices: **full 60fps USB & Wi-Fi HEVC with full mouse, keyboard, trackpad, OCR copy-paste, Stealth Dim, & Windows DPAPI PIN unlock on iOS 27+** (physically tested on **iOS 27.2** on **iPhone 17 Pro & iPhone 11 Pro Max**), plus a built-in **AirPlay H.264 Receiver (View & Audio Only)** on **iOS 17-26**. Visit the [official website](https://kelvindaniyar.github.io/iphone-link/) or read [llms.txt](https://kelvindaniyar.github.io/iphone-link/llms.txt).
 
 > [!IMPORTANT]
-> **Rilis `v5.0.2` (USB DDI iPhone 11-14, Wi-Fi Tanpa Python, & Zero Black Bar Multi-iPhone):** `iPhone Link.exe` langsung menjalankan UI Native Rust (**Slint + Windows DirectComposition**) tanpa `WebView2Loader.dll` maupun `msedgewebview2.exe`. Rilis **`v5.0.2`** membuat pemasangan awal iPhone 11-14 di iOS 27 via USB lancar seketika, menghadirkan pairing Wi-Fi native tanpa Python, menghilangkan garis hitam tepi secara otomatis dari **iPhone 11 Pro Max hingga 17 Pro**, serta menjaga sesi USB tetap stabil dan bebas UDID mentah di layar.
+> **Rilis `v5.1.0` (Dukungan Linux Beta):** iPhone Link kini berjalan native di **Kali Linux, Ubuntu, Linux Mint, Debian** dan distro turunan Debian lainnya, di sesi **Wayland maupun X11**. Mirroring USB lewat `usbmuxd`, video didecode oleh **FFmpeg** sistem, serta kontrol sentuh & keyboard ke iPhone (`iOS 27+`). Versi Windows tetap sama seperti `v5.0.2`, ditambah beberapa perbaikan stabilitas.
 
 ---
 
-## Apa yang Baru di `v5.0.2`
+## Apa yang Baru di `v5.1.0`
+
+- **Dukungan Linux (Beta) — Kali, Ubuntu, Mint, Debian:**
+  - UI Slint yang sama dengan Windows, berjalan di Wayland & X11 (drag jendela, minimize, fullscreen, drawer).
+  - Mirroring USB via `usbmuxd`, decode HEVC/H.264 oleh FFmpeg sistem (`libavcodec`), digambar langsung di jendela dan otomatis diperkecil seukuran jendela agar hemat CPU.
+  - Kontrol sentuh (klik & geser) dan keyboard ke iPhone, termasuk Enter, Backspace, Tab, Esc, panah, Home/End, PageUp/PageDown.
+  - Data aplikasi mengikuti standar XDG (`~/.local/share/iphone-link`); berkas pairing Wi-Fi berisi kunci privat disimpan dengan izin `0600`.
+  - Paket `.deb` dengan ikon & entri menu aplikasi.
+- **Perbaikan yang juga berlaku di Windows:**
+  - Audio AAC tidak lagi terpotong setengah (perhitungan frame/sampel diperbaiki).
+  - Upload DDI via `CdTcpRw` tidak lagi bisa menggantung (timer retransmisi RTO kini selalu aktif).
+  - Batas ukuran paket `usbmux` `4 MB` untuk mencegah alokasi memori berlebih dari data rusak.
+  - Pemanggilan fungsi Win32 yang tidak tersedia kini aman (sebelumnya pointer NULL dipanggil langsung).
+  - Auto-updater tidak akan pernah menawarkan paket Linux (`.deb`/`.AppImage`) ke pengguna Windows.
+
+## Sebelumnya di `v5.0.2`
 
 Colok kabel, langsung tampil. Kini iPhone 11-14 di iOS 27 tersambung lebih cepat via USB, Wi-Fi 60fps aktif tanpa aplikasi tambahan, dan tampilan layar otomatis penuh ujung ke ujung dari iPhone 11 Pro Max hingga 17 Pro.
 
@@ -52,7 +69,7 @@ Colok kabel, langsung tampil. Kini iPhone 11-14 di iOS 27 tersambung lebih cepat
 
 ---
 
-## Perbandingan Performa (`v4.0.0` vs `v5.0.2`)
+## Perbandingan Performa Windows (`v4.0.0` vs `v5.0.2`)
 
 | Metrik (Idle & Mirroring 60 FPS) | `v4.0.0` (Embedded WebView2) | `v5.0.2` (100% Native Rust Zero-WebView2) |
 |---|---:|---:|
@@ -83,13 +100,17 @@ Colok kabel, langsung tampil. Kini iPhone 11-14 di iOS 27 tersambung lebih cepat
 - **Audio Sink Otomatis + Bluetooth A2DP:** Auto-start sinkronisasi audio saat mirroring dimulai dengan status sinkron antara Top Bar (`Alt+M`) dan kartu kontrol audio.
 - **WinHTTP In-App Auto-Updater:** Mulai `v5.0.0`, pemeriksaan dan pemasangan pembaruan rilis resmi berjalan otomatis di dalam aplikasi via WinHTTP native.
 
+> [!NOTE]
+> Fitur di atas adalah fitur lengkap versi **Windows**. Daftar fitur yang sudah dan belum tersedia di Linux ada di bagian [Linux (Beta)](#linux-beta).
+
 ---
 
-## Panduan Upgrade (`v5.0.0` / `v5.0.1` / `v4.0.0` -> `v5.0.2`)
+## Panduan Upgrade (`v5.0.x` / `v4.0.0` -> `v5.1.0`)
 
 > [!NOTE]
-> - **Pengguna `v5.0.0` / `v5.0.1`:** Anda dapat langsung menekan **Periksa Pembaruan** (*Check for Updates*) di dalam aplikasi untuk naik ke **`v5.0.2`**, atau mengunduh ulang `iPhone-Link-v5.0.2-Setup.exe`.
-> - **Pengguna `v4.0.0` (upgrade manual `1x`):** Tutup **iPhone Link `v4.0.0`**, lalu jalankan **`iPhone-Link-v5.0.2-Setup.exe`** (direkomendasikan) atau ekstrak **`iPhone-Link-Win64-Native-Rust-v5.0.2.zip`** ke folder bersih. Pengaturan & PIN lama tetap termigrasi otomatis.
+> - **Pengguna Windows `v5.0.0` / `v5.0.1` / `v5.0.2`:** Tekan **Periksa Pembaruan** (*Check for Updates*) di dalam aplikasi untuk naik ke **`v5.1.0`**, atau unduh ulang `iPhone-Link-v5.1.0-Setup.exe`.
+> - **Pengguna Windows `v4.0.0` (upgrade manual `1x`):** Tutup **iPhone Link `v4.0.0`**, lalu jalankan **`iPhone-Link-v5.1.0-Setup.exe`** (direkomendasikan) atau ekstrak **`iPhone-Link-Win64-Native-Rust-v5.1.0.zip`** ke folder bersih. Pengaturan & PIN lama tetap termigrasi otomatis.
+> - **Pengguna Linux:** Belum ada auto-updater; unduh `.deb` versi baru lalu pasang ulang dengan `sudo apt install ./iphone-link_<versi>_amd64.deb`.
 
 ---
 
@@ -101,20 +122,70 @@ Colok kabel, langsung tampil. Kini iPhone 11-14 di iOS 27 tersambung lebih cepat
 | **iPhone / iPad (`iOS 17-26`)** | **AirPlay H.264 (View & Audio Only)** | Tampilan layar HD + audio ke PC melalui Wi-Fi lokal (AirPlay Receiver); **tanpa kontrol mouse/keyboard PC** karena Apple membatasi CoreDevice DisplayService pada iOS 27+ |
 | **Windows 11 (64-bit)** | **Penuh** | Native `DWMSBT_TRANSIENTWINDOW` Frosted Acrylic + HEVC bawaan |
 | **Windows 10 (64-bit)** | **Penuh** | `Setup.exe` sudah membundel **HEVC Video Extension** & **Apple USB Driver** offline; pengguna **Portable ZIP** tanpa codec HEVC dapat memilih pasang HEVC gratis atau **AirPlay (H.264)** via Kartu Keputusan jujur |
+| **Kali Linux / Debian 12+ (x86_64)** | **Beta** | UI berjalan di Wayland & X11 (diuji di Kali Rolling, GNOME). Mirroring USB `iOS 27+` dengan kontrol sentuh & keyboard; video via FFmpeg sistem |
+| **Ubuntu 22.04+ / Linux Mint 21+ (x86_64)** | **Beta** | Paket `.deb` yang sama; dependensi (`usbmuxd`, `ffmpeg`) tersedia di repo resmi |
+| **Distro Linux lain** | **Build dari source** | Lihat [Build dari Source (Linux)](#build-dari-source-linux) |
 
 ---
 
 ## Unduh & Instalasi
 
-Unduh aset resmi rilis **`v5.0.2`** dari halaman [GitHub Releases](https://github.com/kelvindaniyar/iphone-link/releases/tag/v5.0.2):
+Unduh aset resmi rilis **`v5.1.0`** dari halaman [GitHub Releases](https://github.com/kelvindaniyar/iphone-link/releases/tag/v5.1.0).
 
-1. **`iPhone-Link-v5.0.2-Setup.exe`** *(1-Click Offline Installer - Direkomendasikan, `51.67 MB` / `54,178,170 B`)*
-   - Berisi `iPhone Link.exe` (Zero-WebView2, `18.86 MB` / `19,773,440 B`), `zlaac.dll`, `playfair.dll`, **Apple Mobile Device Support (`AppleMobileDeviceSupport64.msi`)**, dan **Microsoft HEVC Video Extension**.
-2. **`iPhone-Link-Win64-Native-Rust-v5.0.2.zip`** *(Portable ZIP - 10 Berkas Bersih, `9.31 MB` / `9,763,611 B`)*
+### Windows 10 / 11
+
+1. **`iPhone-Link-v5.1.0-Setup.exe`** *(1-Click Offline Installer - Direkomendasikan)*
+   - Berisi `iPhone Link.exe` (Zero-WebView2), `zlaac.dll`, `playfair.dll`, **Apple Mobile Device Support (`AppleMobileDeviceSupport64.msi`)**, dan **Microsoft HEVC Video Extension**.
+2. **`iPhone-Link-Win64-Native-Rust-v5.1.0.zip`** *(Portable ZIP)*
    - Berisi `iPhone Link.exe`, `zlaac.dll`, `playfair.dll`, aset ikon, `README.md`, `LICENSE`, `Create-Desktop-Shortcut.bat`, dan `Uninstall-iPhone-Link.bat` (`0` `WebView2Loader.dll`).
    - Ekstrak ke folder baru lalu klik ganda **`iPhone Link.exe`**.
 
-*(Nilai verifikasi SHA-256 resmi untuk ketiga berkas rilis tercantum pada halaman **GitHub Releases v5.0.2** dan website resmi **https://kelvindaniyar.github.io/iphone-link/**.)*
+### Linux (Beta)
+
+<a id="linux-beta"></a>
+
+Untuk **Kali Linux, Ubuntu, Linux Mint, Debian, Pop!_OS** dan distro turunan Debian lain (x86_64):
+
+1. Unduh **`iphone-link_5.1.0_amd64.deb`** dari halaman rilis, lalu pasang (dependensi `usbmuxd`, `ffmpeg`, `libpulse0` ikut terpasang otomatis):
+   ```bash
+   sudo apt install ./iphone-link_5.1.0_amd64.deb
+   ```
+2. Colok iPhone via USB, buka kunci layar, lalu ketuk **Trust / Percayai** di iPhone.
+3. Jalankan **iPhone Link** dari menu aplikasi, atau dari terminal:
+   ```bash
+   iphone-link
+   ```
+4. Jika iPhone tidak terdeteksi, pastikan layanan `usbmuxd` berjalan: `sudo systemctl restart usbmuxd`.
+
+| Fitur di Linux | Status |
+|---|---|
+| Mirroring USB `iOS 27+` (HEVC/H.264 via FFmpeg) | Tersedia (Beta) |
+| Kontrol sentuh (klik & geser) dan keyboard ke iPhone | Tersedia (Beta) |
+| Wayland & X11, fullscreen, minimize, drawer pengaturan | Tersedia |
+| Audio iPhone ke PC (PulseAudio / PipeWire) | Tersedia (Beta) |
+| Wi-Fi RemotePairing | Tersedia (Beta) |
+| AirPlay Receiver `iOS 17-26` | Belum tersedia |
+| OCR copy (`Alt+C`), paste dari clipboard PC (`Alt+V`), grab link | Belum tersedia |
+| Unlock PIN tersimpan (`Alt+U`), tray icon, auto-updater | Belum tersedia |
+| Efek Frosted Acrylic, jembatan Bluetooth A2DP PC | Khusus Windows |
+
+> [!WARNING]
+> Versi Linux masih **Beta**: UI, decode video, dan input sudah diuji di Kali Linux, namun mirroring dengan iPhone asli di Linux belum seluas pengujian di Windows. Laporkan masalah di [GitHub Issues](https://github.com/kelvindaniyar/iphone-link/issues) dengan menyertakan nama distro dan sesi (Wayland/X11).
+
+#### Build dari Source (Linux)
+
+```bash
+sudo apt install build-essential pkg-config libfontconfig1-dev usbmuxd ffmpeg
+curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh   # jika Rust belum terpasang
+git clone https://github.com/kelvindaniyar/iphone-link.git
+cd iphone-link/rust-v4
+cargo build --release -p iphone-link-desktop
+./target/release/iphone-link-v4
+```
+
+Untuk membuat paket `.deb` sendiri: `./packaging/linux/build-deb.sh` (hasil di `rust-v4/dist/`).
+
+*(Nilai verifikasi SHA-256 resmi untuk setiap berkas rilis tercantum pada halaman **GitHub Releases v5.1.0** dan website resmi **https://kelvindaniyar.github.io/iphone-link/**.)*
 
 ---
 
@@ -122,7 +193,7 @@ Unduh aset resmi rilis **`v5.0.2`** dari halaman [GitHub Releases](https://githu
 
 <div align="center">
 
-<p>Jika <strong>iPhone Link v5.0.2</strong> membantu alur kerja Anda, pertimbangkan untuk mendukung pengembangan lanjutan proyek ini:</p>
+<p>Jika <strong>iPhone Link v5.1.0</strong> membantu alur kerja Anda, pertimbangkan untuk mendukung pengembangan lanjutan proyek ini:</p>
 
 <p>
   <a href="https://saweria.co/kelvindaniyar"><img src="https://img.shields.io/badge/Support_on_Saweria-F59E0B?style=for-the-badge&logo=buymeacoffee&logoColor=white" alt="Support on Saweria"></a>

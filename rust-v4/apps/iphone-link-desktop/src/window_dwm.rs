@@ -15,7 +15,7 @@ use std::ffi::c_void;
 use std::fs;
 use std::io::{Read, Write};
 use std::net::TcpStream;
-use std::os::windows::ffi::OsStrExt;
+use crate::os_compat::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::ptr;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicIsize, AtomicU32, Ordering};
@@ -215,7 +215,7 @@ struct MSG {
     pt: POINT,
 }
 
-#[link(name = "user32")]
+#[cfg_attr(windows, link(name = "user32"))]
 extern "system" {
     fn DefWindowProcW(hwnd: *mut c_void, msg: u32, wparam: usize, lparam: isize) -> isize;
     fn GetWindowLongW(hwnd: *mut c_void, nIndex: i32) -> i32;
@@ -308,13 +308,13 @@ extern "system" {
     fn BringWindowToTop(hWnd: *mut c_void) -> i32;
 }
 
-#[link(name = "gdi32")]
+#[cfg_attr(windows, link(name = "gdi32"))]
 extern "system" {
     fn GetStockObject(i: i32) -> *mut c_void;
     fn DeleteObject(ho: *mut c_void) -> i32;
 }
 
-#[link(name = "ole32")]
+#[cfg_attr(windows, link(name = "ole32"))]
 extern "system" {
     fn CoInitializeEx(pvReserved: *mut c_void, dwCoInit: u32) -> i32;
 }
@@ -338,7 +338,7 @@ pub struct NOTIFYICONDATAW {
     pub hBalloonIcon: *mut c_void,
 }
 
-#[link(name = "shell32")]
+#[cfg_attr(windows, link(name = "shell32"))]
 extern "system" {
     fn SetCurrentProcessExplicitAppUserModelID(AppID: *const u16) -> i32;
     fn Shell_NotifyIconW(dwMessage: u32, lpData: *const NOTIFYICONDATAW) -> i32;
@@ -352,7 +352,7 @@ extern "system" {
     ) -> isize;
 }
 
-#[link(name = "advapi32")]
+#[cfg_attr(windows, link(name = "advapi32"))]
 extern "system" {
     fn RegOpenKeyExW(
         hKey: isize,
@@ -381,7 +381,7 @@ extern "system" {
     fn RegCloseKey(hKey: isize) -> i32;
 }
 
-#[link(name = "kernel32")]
+#[cfg_attr(windows, link(name = "kernel32"))]
 extern "system" {
     fn LoadLibraryW(lpLibFileName: *const u16) -> *mut c_void;
     fn GetProcAddress(hModule: *mut c_void, lpProcName: *const i8) -> *mut c_void;
@@ -397,11 +397,16 @@ extern "system" {
     fn CloseHandle(hObject: *mut c_void) -> i32;
 }
 
-/// RAII handle holding the process-wide Win32 single-instance mutex until shutdown.
+/// RAII guard holding the process-wide single-instance lock until shutdown: a named Win32 mutex,
+/// or an advisory `flock` on Unix (released by the kernel even if the process crashes).
 pub struct SingleInstanceGuard {
+    #[cfg(windows)]
     handle: *mut c_void,
+    #[cfg(not(windows))]
+    _lock: Option<fs::File>,
 }
 
+#[cfg(windows)]
 impl Drop for SingleInstanceGuard {
     fn drop(&mut self) {
         if !self.handle.is_null() {
@@ -431,6 +436,7 @@ pub fn register_restore_window_message() -> u32 {
 
 /// Attempts to create a named Win32 mutex. Returns `(Some(guard), false)` if this process is
 /// the first owner, `(None, true)` if `ERROR_ALREADY_EXISTS (183)`, or `(None, false)` on OS error.
+#[cfg(windows)]
 pub fn try_create_named_mutex(mutex_name: &str) -> (Option<SingleInstanceGuard>, bool) {
     let name_w = to_wide_null(mutex_name);
     unsafe {
@@ -463,6 +469,7 @@ pub fn find_existing_main_window() -> *mut c_void {
 /// Tahap 245 Pilar 2: Enforces single-instance execution via `CreateMutexW`.
 /// If another instance is already active, restores & focuses its existing HWND (even if
 /// minimized or hidden in the System Tray) and returns `None` so this process exits in `< 15 ms`.
+#[cfg(windows)]
 pub fn acquire_single_instance_or_restore_existing() -> Option<SingleInstanceGuard> {
     let wm_restore = register_restore_window_message();
     let (guard_opt, already_exists) = try_create_named_mutex(SINGLE_INSTANCE_MUTEX_NAME);
@@ -493,6 +500,44 @@ pub fn acquire_single_instance_or_restore_existing() -> Option<SingleInstanceGua
         }
     }
     None
+}
+
+/// Unix: `None` only when another instance holds the lock. Any other failure starts the app anyway,
+/// since a broken runtime dir must not make the launcher exit silently.
+#[cfg(not(windows))]
+pub fn acquire_single_instance_or_restore_existing() -> Option<SingleInstanceGuard> {
+    let path = std::env::var_os("XDG_RUNTIME_DIR")
+        .map(PathBuf::from)
+        .filter(|p| p.is_absolute())
+        .or_else(iphone_link_apple::app_paths::unified_localappdata_dir)
+        .unwrap_or_else(std::env::temp_dir)
+        .join("iphone-link.lock");
+    acquire_single_instance_lock(&path)
+}
+
+#[cfg(not(windows))]
+fn acquire_single_instance_lock(path: &Path) -> Option<SingleInstanceGuard> {
+    if let Some(dir) = path.parent() {
+        let _ = fs::create_dir_all(dir);
+    }
+    let file = match fs::OpenOptions::new().create(true).truncate(false).write(true).open(path) {
+        Ok(f) => f,
+        Err(e) => {
+            eprintln!("iPhone Link: single-instance lock {} unavailable ({e}); continuing", path.display());
+            return Some(SingleInstanceGuard { _lock: None });
+        }
+    };
+    match file.try_lock() {
+        Ok(()) => Some(SingleInstanceGuard { _lock: Some(file) }),
+        Err(fs::TryLockError::WouldBlock) => {
+            eprintln!("iPhone Link is already running; close it first or pass --allow-multi.");
+            None
+        }
+        Err(fs::TryLockError::Error(e)) => {
+            eprintln!("iPhone Link: single-instance lock failed ({e}); continuing");
+            Some(SingleInstanceGuard { _lock: None })
+        }
+    }
 }
 
 /// Restores the main window from minimized or System Tray and reliably raises it to foreground
@@ -1043,7 +1088,7 @@ mod diag_ffi {
         pub sz_exe_file: [u16; 260],
     }
 
-    #[link(name = "advapi32")]
+    #[cfg_attr(windows, link(name = "advapi32"))]
     extern "system" {
         pub fn OpenSCManagerW(
             lp_machine_name: *const u16,
@@ -1088,7 +1133,7 @@ mod diag_ffi {
         pub fn CloseServiceHandle(h_sc_object: *mut c_void) -> i32;
     }
 
-    #[link(name = "kernel32")]
+    #[cfg_attr(windows, link(name = "kernel32"))]
     extern "system" {
         pub fn CreateToolhelp32Snapshot(dw_flags: u32, th32_process_id: u32) -> *mut c_void;
         pub fn Process32FirstW(h_snapshot: *mut c_void, lppe: *mut PROCESSENTRY32W) -> i32;
@@ -1277,8 +1322,22 @@ pub fn launch_elevated_amds_repair_self() -> Result<(), String> {
     }
 }
 
+/// Off Windows the iPhone USB service is usbmuxd: `Running` when its socket answers, `Stopped` when
+/// installed but idle (started by udev on plug-in), `NotInstalled` otherwise.
+#[cfg(not(windows))]
+pub fn query_win32_apple_service_state() -> Win32ServiceState {
+    if iphone_link_apple::usbmux::usbmuxd_reachable(std::time::Duration::from_millis(250)) {
+        Win32ServiceState::Running
+    } else if iphone_link_apple::usbmux::usbmuxd_installed() {
+        Win32ServiceState::Stopped
+    } else {
+        Win32ServiceState::NotInstalled
+    }
+}
+
 /// Queries live `Apple Mobile Device Service` status via Win32 SCM (`QueryServiceStatusEx`),
 /// distinguishing `Running`, `Stopped`, and `NotInstalled` (0 PowerShell, 0 `sc.exe`).
+#[cfg(windows)]
 pub fn query_win32_apple_service_state() -> Win32ServiceState {
     unsafe {
         let h_scm = diag_ffi::OpenSCManagerW(
@@ -2964,7 +3023,7 @@ pub fn run_ui_self_test(web_dir: &Path) -> Result<UiSelfTestResult, String> {
     // 6. Test /api/status and webview metrics
     let (code_status, body_status) = http_send(port, "GET", "/api/status", "")?;
     let status_ok = code_status == 200
-        && body_status.contains(r#""version": "5.0.2""#)
+        && body_status.contains(r#""version": "5.1.0""#)
         && body_status.contains("webviewMetrics");
 
     // 7. Test language switching: English -> Indonesian
@@ -3022,7 +3081,7 @@ pub fn run_ui_self_test(web_dir: &Path) -> Result<UiSelfTestResult, String> {
 
     let test_res = UiSelfTestResult {
         status: "PASS".to_string(),
-        version: "5.0.2".to_string(),
+        version: "5.1.0".to_string(),
         true_dwm_acrylic_active,
         static_wallpaper_disabled,
         index_html_served,
@@ -3040,7 +3099,7 @@ pub fn run_ui_self_test(web_dir: &Path) -> Result<UiSelfTestResult, String> {
     let json_report = format!(
         r#"{{
   "status": "PASS",
-  "version": "5.0.2",
+  "version": "5.1.0",
   "true_dwm_acrylic_active": {},
   "static_wallpaper_disabled": {},
   "index_html_served": {},
@@ -3209,6 +3268,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "Win32-only API")]
     fn test_offscreen_probe_quick_lifecycle() {
         let probe = probe_dwm_acrylic_offscreen();
         assert!(probe.is_ok(), "Offscreen HWND probe must succeed");
@@ -3232,6 +3293,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "Windows registry, Windows-only")]
     fn test_registry_startup_helper_isolated_value() {
         let test_val = "iPhoneLink_UnitTest_Temp";
         let _ = set_start_with_windows_for(false, test_val, Path::new(r"C:\Temp\iPhone Link.exe"));
@@ -3282,6 +3345,19 @@ mod tests {
         assert_eq!((r_land_o.width(), r_land_o.height()), (1200, 468));
     }
 
+    #[cfg(not(windows))]
+    #[test]
+    fn unix_single_instance_lock_blocks_second_launch_until_released() {
+        let path = std::env::temp_dir().join(format!("iphone-link-test-{}.lock", std::process::id()));
+        let first = acquire_single_instance_lock(&path);
+        assert!(first.as_ref().is_some_and(|g| g._lock.is_some()), "first launch must own the lock");
+        assert!(acquire_single_instance_lock(&path).is_none(), "second launch must be refused");
+        drop(first);
+        assert!(acquire_single_instance_lock(&path).is_some(), "lock must be free after exit");
+        let _ = fs::remove_file(&path);
+    }
+
+    #[cfg(windows)]
     #[test]
     fn test_tahap245_single_instance_mutex_and_restore_message() {
         let unique_name = format!(

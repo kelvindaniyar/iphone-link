@@ -316,7 +316,7 @@ fn bind_mdns_socket(ips: &[Ipv4Addr]) -> std::io::Result<UdpSocket> {
         sin_zero: [u8; 8],
     }
 
-    #[link(name = "ws2_32")]
+    #[cfg_attr(windows, link(name = "ws2_32"))]
     extern "system" {
         fn socket(af: i32, kind: i32, protocol: i32) -> usize;
         fn setsockopt(s: usize, level: i32, optname: i32, optval: *const u8, optlen: i32) -> i32;

@@ -10,7 +10,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
 use std::ffi::c_void;
 use std::fs;
-use std::os::windows::ffi::OsStrExt;
+use crate::os_compat::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
@@ -1247,7 +1247,7 @@ struct WindowCompositionAttribData {
     cb_data: usize,
 }
 
-#[link(name = "kernel32")]
+#[cfg_attr(windows, link(name = "kernel32"))]
 extern "system" {
     fn LoadLibraryW(lpLibFileName: *const u16) -> *mut c_void;
     fn GetProcAddress(hModule: *mut c_void, lpProcName: *const i8) -> *mut c_void;
@@ -1325,6 +1325,12 @@ fn to_wide(s: &str) -> Vec<u16> {
     s.encode_utf16().chain(std::iter::once(0)).collect()
 }
 
+/// Stand-in for a user32 export that is missing (or every export off Windows): reports failure
+/// (0 / NULL / FALSE). Extra arguments are harmless: the C ABIs used here are caller-cleaned.
+extern "system" fn win32_proc_unavailable() -> isize {
+    0
+}
+
 fn win32() -> &'static NativeWin32Api {
     static API: OnceLock<NativeWin32Api> = OnceLock::new();
     API.get_or_init(|| unsafe {
@@ -1338,6 +1344,15 @@ fn win32() -> &'static NativeWin32Api {
         let h_sh = LoadLibraryW(sh_w.as_ptr());
 
         let get_u32 = |name: &[u8]| GetProcAddress(h_u32, name.as_ptr() as *const i8);
+        // Required exports must never become a null fn pointer (UB, and a jump to 0 when missing).
+        let req_u32 = |name: &[u8]| {
+            let p = get_u32(name);
+            if p.is_null() {
+                win32_proc_unavailable as *mut c_void
+            } else {
+                p
+            }
+        };
         let get_cc = |name: &[u8]| {
             if h_comctl.is_null() {
                 std::ptr::null_mut()
@@ -1371,14 +1386,14 @@ fn win32() -> &'static NativeWin32Api {
         };
 
         NativeWin32Api {
-            get_window_long_w: std::mem::transmute(get_u32(b"GetWindowLongW\0")),
-            set_window_long_w: std::mem::transmute(get_u32(b"SetWindowLongW\0")),
-            get_window_rect: std::mem::transmute(get_u32(b"GetWindowRect\0")),
-            get_client_rect: std::mem::transmute(get_u32(b"GetClientRect\0")),
-            set_window_pos: std::mem::transmute(get_u32(b"SetWindowPos\0")),
-            show_window: std::mem::transmute(get_u32(b"ShowWindow\0")),
-            is_window_visible: std::mem::transmute(get_u32(b"IsWindowVisible\0")),
-            system_parameters_info_w: std::mem::transmute(get_u32(b"SystemParametersInfoW\0")),
+            get_window_long_w: std::mem::transmute(req_u32(b"GetWindowLongW\0")),
+            set_window_long_w: std::mem::transmute(req_u32(b"SetWindowLongW\0")),
+            get_window_rect: std::mem::transmute(req_u32(b"GetWindowRect\0")),
+            get_client_rect: std::mem::transmute(req_u32(b"GetClientRect\0")),
+            set_window_pos: std::mem::transmute(req_u32(b"SetWindowPos\0")),
+            show_window: std::mem::transmute(req_u32(b"ShowWindow\0")),
+            is_window_visible: std::mem::transmute(req_u32(b"IsWindowVisible\0")),
+            system_parameters_info_w: std::mem::transmute(req_u32(b"SystemParametersInfoW\0")),
             get_dpi_for_window: if p_dpi.is_null() {
                 None
             } else {
@@ -1394,15 +1409,15 @@ fn win32() -> &'static NativeWin32Api {
             } else {
                 Some(std::mem::transmute(p_shellex))
             },
-            monitor_from_window: std::mem::transmute(get_u32(b"MonitorFromWindow\0")),
-            get_monitor_info_w: std::mem::transmute(get_u32(b"GetMonitorInfoW\0")),
-            post_message_w: std::mem::transmute(get_u32(b"PostMessageW\0")),
-            send_message_w: std::mem::transmute(get_u32(b"SendMessageW\0")),
-            load_image_w: std::mem::transmute(get_u32(b"LoadImageW\0")),
-            screen_to_client: std::mem::transmute(get_u32(b"ScreenToClient\0")),
-            load_cursor_w: std::mem::transmute(get_u32(b"LoadCursorW\0")),
-            set_cursor: std::mem::transmute(get_u32(b"SetCursor\0")),
-            get_key_state: std::mem::transmute(get_u32(b"GetKeyState\0")),
+            monitor_from_window: std::mem::transmute(req_u32(b"MonitorFromWindow\0")),
+            get_monitor_info_w: std::mem::transmute(req_u32(b"GetMonitorInfoW\0")),
+            post_message_w: std::mem::transmute(req_u32(b"PostMessageW\0")),
+            send_message_w: std::mem::transmute(req_u32(b"SendMessageW\0")),
+            load_image_w: std::mem::transmute(req_u32(b"LoadImageW\0")),
+            screen_to_client: std::mem::transmute(req_u32(b"ScreenToClient\0")),
+            load_cursor_w: std::mem::transmute(req_u32(b"LoadCursorW\0")),
+            set_cursor: std::mem::transmute(req_u32(b"SetCursor\0")),
+            get_key_state: std::mem::transmute(req_u32(b"GetKeyState\0")),
             set_window_subclass: if p_set_sub.is_null() {
                 None
             } else {
@@ -2092,6 +2107,8 @@ fn compute_resize_preserve_origin_rect(
 
 fn resize_window_preserve_origin(hwnd: isize, logical_w: f32, logical_h: f32) {
     if hwnd == 0 {
+        #[cfg(not(windows))]
+        linux_shell::resize_logical(logical_w, logical_h);
         return;
     }
     let (x, y, phys_w, phys_h) = compute_resize_preserve_origin_rect(hwnd, logical_w, logical_h);
@@ -3155,6 +3172,20 @@ fn parse_start_mirror_outcome(resp: &str, lang_en: bool) -> Result<(String, Stri
     parse_start_mirror_outcome_ex(resp, lang_en).map(|(ph, stg, _)| (ph, stg))
 }
 
+/// The localized reason from a `/api/wifi/scan` response that found nothing, so the UI can say
+/// why (e.g. "pair over USB first") instead of a generic "not detected".
+fn wifi_scan_failure_message(scan_resp: &str, lang_en: bool) -> Option<String> {
+    let v: serde_json::Value = serde_json::from_str(scan_resp).ok()?;
+    if v.get("found").and_then(|f| f.as_bool()) != Some(false) {
+        return None;
+    }
+    v.get(if lang_en { "message_en" } else { "message_id" })
+        .and_then(|m| m.as_str())
+        .map(str::trim)
+        .filter(|m| !m.is_empty())
+        .map(str::to_string)
+}
+
 fn resolve_udid_and_start_mirror_v2(
     state: &Arc<Mutex<server_v4::AppState>>,
     web_dir: &Path,
@@ -3166,6 +3197,7 @@ fn resolve_udid_and_start_mirror_v2(
     let mut udid = initial_udid.trim().to_string();
     let tr = if transport.eq_ignore_ascii_case("usb") { "usb" } else { "wifi" };
     let mode = if stream_mode.eq_ignore_ascii_case("airplay") { "airplay" } else { "auto" };
+    let mut wifi_scan_msg: Option<String> = None;
 
     if udid.is_empty() {
         let status_body = inprocess_api(state, web_dir, "GET", "/api/status", "");
@@ -3177,7 +3209,10 @@ fn resolve_udid_and_start_mirror_v2(
         }
         if udid.is_empty() {
             if tr == "wifi" {
-                let _ = inprocess_api(state, web_dir, "POST", "/api/wifi/scan", "{}");
+                wifi_scan_msg = wifi_scan_failure_message(
+                    &inprocess_api(state, web_dir, "POST", "/api/wifi/scan", "{}"),
+                    lang_en,
+                );
             } else {
                 let _ = inprocess_api(state, web_dir, "GET", "/api/status/refresh?force=1", "");
             }
@@ -3190,6 +3225,9 @@ fn resolve_udid_and_start_mirror_v2(
     }
 
     if udid.is_empty() && mode != "airplay" {
+        if let Some(msg) = wifi_scan_msg {
+            return StartMirrorOutcome::Error(msg);
+        }
         return StartMirrorOutcome::Error(if lang_en {
             "No iPhone selected or detected yet. Plug in USB or tap Pindai Wi-Fi first.".to_string()
         } else {
@@ -3678,42 +3716,31 @@ fn schedule_fb_reset(ui_weak: slint::Weak<MainWindow>, reset_fn: impl Fn(&MainWi
 // ============================================================================
 
 /// Launches the single-process zero-WebView2 Native Slint GUI Shell (`iPhone Link.exe --native-ui`).
-pub fn run_native_ui(
-    listen_port: u16,
-    state: Arc<Mutex<server_v4::AppState>>,
-    web_dir: PathBuf,
-) -> i32 {
-    // Keep lightweight headless NativeServer running for iOS 27 Shortcut Bridge & /api/debug/airplay-trace
-    server_v4::set_headless_mode(true);
-    let server = match server_v4::NativeServer::start(state.clone(), web_dir.clone(), listen_port) {
-        Ok(s) => s,
-        Err(e) => {
-            eprintln!("Native UI background server failed: {e}");
-            return 1;
-        }
-    };
+#[cfg(not(windows))]
+mod linux_shell;
 
-    ensure_dcomp_platform_installed();
-    reset_dcomp_loop_state();
+/// Settings read from `user_settings.json` while hydrating the main window.
+pub(crate) struct InitialUiSettings {
+    pub init_dark: bool,
+    pub init_fit: String,
+    pub init_ar: bool,
+    pub init_muted: bool,
+    pub init_prof: String,
+    pub init_crops: (i32, i32, i32, i32),
+    pub init_tp_speed: i32,
+    pub init_auto_chk: bool,
+    pub init_upd_ch: String,
+    pub init_audio_pc: bool,
+    pub init_kb_en: bool,
+}
 
-    let gpu = match LiveD3d11Gpu::new() {
-        Ok(g) => Arc::new(g),
-        Err(e) => {
-            eprintln!("LiveD3d11Gpu initialization failed: {e}");
-            server.stop();
-            return 1;
-        }
-    };
-
-    let ui = match MainWindow::new() {
-        Ok(w) => w,
-        Err(e) => {
-            eprintln!("Slint MainWindow creation failed: {e}");
-            server.stop();
-            return 1;
-        }
-    };
-
+/// Fills the main window from persisted settings and the first status/diagnostics snapshot.
+fn hydrate_main_window(
+    ui: &MainWindow,
+    state: &Arc<Mutex<server_v4::AppState>>,
+    web_dir: &Path,
+    server_port: u16,
+) -> InitialUiSettings {
     // Hydrate initial state from user_settings.json (Fresh-install always defaults stream_mode="auto")
     let (
         init_dark,
@@ -3780,7 +3807,7 @@ pub fn run_native_ui(
     };
 
     let lan_ip = detect_local_lan_ipv4();
-    let bridge_url = format!("http://{}:{}/c?u=", lan_ip, server.port);
+    let bridge_url = format!("http://{}:{}/c?u=", lan_ip, server_port);
     let hydrated_pin = if should_hydrate_disk_pin(false) {
         server_v4::get_hydrated_unlock_pin()
     } else {
@@ -3848,8 +3875,8 @@ pub fn run_native_ui(
     }
 
     if let Ok(init_status_json) = serde_json::from_str(&inprocess_api(
-        &state,
-        &web_dir,
+        state,
+        web_dir,
         "GET",
         "/api/status",
         "",
@@ -3873,8 +3900,8 @@ pub fn run_native_ui(
         }
     }
     if let Ok(init_diag) = serde_json::from_str(&inprocess_api(
-        &state,
-        &web_dir,
+        state,
+        web_dir,
         "GET",
         "/api/driver/diagnostics",
         "",
@@ -3883,6 +3910,65 @@ pub fn run_native_ui(
         ui.set_diagnostics(ModelRc::new(VecModel::from(drows)));
     }
 
+    InitialUiSettings { init_dark, init_fit, init_ar, init_muted, init_prof, init_crops, init_tp_speed, init_auto_chk, init_upd_ch, init_audio_pc, init_kb_en }
+}
+
+pub fn run_native_ui(
+    listen_port: u16,
+    state: Arc<Mutex<server_v4::AppState>>,
+    web_dir: PathBuf,
+) -> i32 {
+    // Keep lightweight headless NativeServer running for iOS 27 Shortcut Bridge & /api/debug/airplay-trace
+    server_v4::set_headless_mode(true);
+    let server = match server_v4::NativeServer::start(state.clone(), web_dir.clone(), listen_port) {
+        Ok(s) => s,
+        Err(e) => {
+            eprintln!("Native UI background server failed: {e}");
+            return 1;
+        }
+    };
+
+    // Windows renders through a custom DirectComposition platform; elsewhere Slint's winit backend
+    // owns the window and `linux_shell` supplies chrome + in-scene video.
+    #[cfg(windows)]
+    ensure_dcomp_platform_installed();
+    #[cfg(windows)]
+    reset_dcomp_loop_state();
+
+    #[cfg(windows)]
+    let gpu = match LiveD3d11Gpu::new() {
+        Ok(g) => Arc::new(g),
+        Err(e) => {
+            eprintln!("LiveD3d11Gpu initialization failed: {e}");
+            server.stop();
+            return 1;
+        }
+    };
+
+    let ui = match MainWindow::new() {
+        Ok(w) => w,
+        Err(e) => {
+            eprintln!("Slint MainWindow creation failed: {e}");
+            server.stop();
+            return 1;
+        }
+    };
+
+    // Several values only configure the Windows D3D11 pipeline / DComp host.
+    #[cfg_attr(not(windows), allow(unused_variables))]
+    let InitialUiSettings {
+        init_dark,
+        init_fit,
+        init_ar,
+        init_muted,
+        init_prof,
+        init_crops,
+        init_tp_speed,
+        init_auto_chk,
+        init_upd_ch,
+        init_audio_pc,
+        init_kb_en,
+    } = hydrate_main_window(&ui, &state, &web_dir, server.port);
     if let Err(e) = ui.show() {
         eprintln!("Slint MainWindow show failed: {e}");
         server.stop();
@@ -3969,6 +4055,7 @@ pub fn run_native_ui(
         });
     }
 
+    #[cfg(windows)]
     let comp_pipeline = match LiveVideoPipeline::new_composition(gpu.clone(), 16, 16, 0) {
         Ok(mut_p) => mut_p,
         Err(e) => {
@@ -3977,21 +4064,29 @@ pub fn run_native_ui(
             return 1;
         }
     };
-    comp_pipeline.set_fit_mode(fit_mode_to_enum(&init_fit));
-    comp_pipeline.set_auto_rotate_enabled(init_ar);
-    comp_pipeline.set_ipad_profile(init_prof.eq_ignore_ascii_case("ipad"));
-    comp_pipeline.set_crop(
-        init_crops.0.max(0) as u32,
-        init_crops.1.max(0) as u32,
-        init_crops.2.max(0) as u32,
-        init_crops.3.max(0) as u32,
-    );
-    comp_pipeline.attach_input_router(input_router.clone());
+    #[cfg(windows)]
+    {
+        comp_pipeline.set_fit_mode(fit_mode_to_enum(&init_fit));
+        comp_pipeline.set_auto_rotate_enabled(init_ar);
+        comp_pipeline.set_ipad_profile(init_prof.eq_ignore_ascii_case("ipad"));
+        comp_pipeline.set_crop(
+            init_crops.0.max(0) as u32,
+            init_crops.1.max(0) as u32,
+            init_crops.2.max(0) as u32,
+            init_crops.3.max(0) as u32,
+        );
+        comp_pipeline.attach_input_router(input_router.clone());
+    }
 
+    #[cfg(windows)]
     let pipeline: Rc<RefCell<Option<LiveVideoPipeline>>> = Rc::new(RefCell::new(Some(comp_pipeline)));
+    // No D3D11 pipeline off Windows: every `pipeline` user is already `Option`-guarded.
+    #[cfg(not(windows))]
+    let pipeline: Rc<RefCell<Option<LiveVideoPipeline>>> = Rc::new(RefCell::new(None));
     let parent_hwnd_cell = Rc::new(Cell::new(0isize));
     // DirectComposition HWND hooks replace legacy winit/FocusScope double-dispatch!
-    let subclass_installed = Rc::new(Cell::new(true));
+    // Off Windows there is no HWND subclass, so the Slint FocusScope delivers keyboard input.
+    let subclass_installed = Rc::new(Cell::new(cfg!(windows)));
     let live_video_dims: Arc<Mutex<(u32, u32)>> = Arc::new(Mutex::new((0, 0)));
     let live_manual_crop: Arc<Mutex<(u32, u32, u32, u32)>> = Arc::new(Mutex::new((
         init_crops.0.clamp(0, 24) as u32,
@@ -4483,6 +4578,12 @@ pub fn run_native_ui(
         },
     };
 
+    #[cfg(not(windows))]
+    {
+        let _ = (hooks, wx0, wy0, wphys0, hphys0);
+        linux_shell::install(&ui);
+    }
+    #[cfg(windows)]
     let host_hwnd = match create_single_dcomp_host(
         "iPhone Link",
         gpu,
@@ -4504,13 +4605,16 @@ pub fn run_native_ui(
         }
     };
 
-    parent_hwnd_cell.set(host_hwnd);
-    if let Ok(mut st) = state.lock() {
-        st.window_hwnd = host_hwnd as usize;
-    }
-    apply_embedded_window_icons_and_aumid(host_hwnd);
-    if let Some(ref p) = *pipeline.borrow() {
-        let _ = sync_dcomp_video_layout(host_hwnd, &ui, p, &active_rect_shared, Some(false));
+    #[cfg(windows)]
+    {
+        parent_hwnd_cell.set(host_hwnd);
+        if let Ok(mut st) = state.lock() {
+            st.window_hwnd = host_hwnd as usize;
+        }
+        apply_embedded_window_icons_and_aumid(host_hwnd);
+        if let Some(ref p) = *pipeline.borrow() {
+            let _ = sync_dcomp_video_layout(host_hwnd, &ui, p, &active_rect_shared, Some(false));
+        }
     }
 
     let saved_normal_rect: Rc<RefCell<Option<WinRect>>> = Rc::new(RefCell::new(None));
@@ -4529,6 +4633,10 @@ pub fn run_native_ui(
                 unsafe {
                     let _ = (win32().show_window)(hwnd, SW_SHOWMINIMIZED);
                 }
+            }
+            #[cfg(not(windows))]
+            if let Some(u) = ui_weak.upgrade() {
+                u.window().set_minimized(true);
             }
             record_ui_action("minimize_window", "", ui_weak.upgrade().as_ref());
         });
@@ -4592,6 +4700,8 @@ pub fn run_native_ui(
             let next_fs = !u.get_is_fullscreen();
             u.set_is_fullscreen(next_fs);
             sub_st.is_fullscreen.store(next_fs, Ordering::SeqCst);
+            #[cfg(not(windows))]
+            u.window().set_fullscreen(next_fs);
             if hwnd != 0 {
                 let api = win32();
                 let (tx, ty, tw, th) = if next_fs {
@@ -4731,6 +4841,8 @@ pub fn run_native_ui(
                     if hwnd != 0 {
                         let (tx, ty, tw, th) = compute_resize_preserve_origin_rect(hwnd, lw, lh);
                         let _ = atomic_resize_host_window(hwnd, tx, ty, tw, th);
+                    } else {
+                        resize_window_preserve_origin(0, lw, lh);
                     }
                     if let Some(ref p) = *pipe_rc.borrow() {
                         let _ = sync_dcomp_video_layout_with_dims(hwnd, &u, p, &rect_sh, &dims_sh, None);
@@ -4794,6 +4906,8 @@ pub fn run_native_ui(
                                     let (tx, ty, tw, th) =
                                         compute_resize_preserve_origin_rect(hwnd_now, target_lw, target_lh);
                                     let _ = atomic_resize_host_window(hwnd_now, tx, ty, tw, th);
+                                } else {
+                                    resize_window_preserve_origin(0, target_lw, target_lh);
                                 }
                                 if let Some(ref p) = *pipe_2.borrow() {
                                     let _ = sync_dcomp_video_layout_with_dims(
@@ -5434,12 +5548,12 @@ pub fn run_native_ui(
                     }
                 } else {
                     let resp = inprocess_api(&st_t, &wd_t, "POST", "/api/system/install_hevc", "{}");
-                    let installed_now = serde_json::from_str(&resp)
+                    let installed_now = serde_json::from_str::<serde_json::Value>(&resp)
                         .ok()
                         .and_then(|v| v.get("installed").and_then(|b| b.as_bool()))
                         .unwrap_or(false);
                     if !installed_now {
-                        let launched = serde_json::from_str(&resp)
+                        let launched = serde_json::from_str::<serde_json::Value>(&resp)
                             .ok()
                             .and_then(|v| v.get("launchedInstaller").and_then(|b| b.as_bool()))
                             .unwrap_or(false);
@@ -7191,14 +7305,16 @@ pub fn run_native_ui(
             let wd_t = wd_c.clone();
             let ui_w2 = ui_weak.clone();
             std::thread::spawn(move || {
-                let _ = inprocess_api(&st_t, &wd_t, "POST", "/api/wifi/scan", "{}");
+                let scan_resp = inprocess_api(&st_t, &wd_t, "POST", "/api/wifi/scan", "{}");
                 let resp = inprocess_api(&st_t, &wd_t, "GET", "/api/status", "");
                 if let Ok(sv) = serde_json::from_str(&resp) {
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(u) = ui_w2.upgrade() {
                             let sum = parse_launchpad_from_status(&sv, u.get_lang_en());
                             u.set_devices(ModelRc::new(VecModel::from(sum.cards)));
-                            u.set_wifi_status_text(SharedString::from(sum.wifi_text));
+                            let wifi_text = wifi_scan_failure_message(&scan_resp, u.get_lang_en())
+                                .unwrap_or(sum.wifi_text);
+                            u.set_wifi_status_text(SharedString::from(wifi_text));
                             u.set_device_model_name(SharedString::from(sum.model_name));
                             u.set_device_title(SharedString::from(sum.hero_title));
                             u.set_device_pill_title(SharedString::from(sum.pill_title));
@@ -7546,9 +7662,9 @@ pub fn run_native_ui(
                             u.set_update_status_text(SharedString::from(st_txt));
                         } else {
                             u.set_update_status_text(SharedString::from(if en {
-                                "iPhone Link v5.0.2 is up to date."
+                                "iPhone Link v5.1.0 is up to date."
                             } else {
-                                "iPhone Link v5.0.2 sudah versi terbaru."
+                                "iPhone Link v5.1.0 sudah versi terbaru."
                             }));
                         }
                     }
@@ -7603,7 +7719,11 @@ pub fn run_native_ui(
             }
             if u.get_phase() == "running" && u.get_keyboard_enabled() && !ctrl && !alt {
                 if let Some(ch) = text.chars().next() {
-                    if !ch.is_control() {
+                    if let Some(vk) = crate::native_input::slint_key_to_vk(ch) {
+                        std::thread::spawn(move || {
+                            let _ = crate::native_input::dispatch_nonchar_vk(vk);
+                        });
+                    } else if !ch.is_control() {
                         std::thread::spawn(move || {
                             let _ = dispatch_char_with_shift_latching(ch);
                         });
@@ -7818,7 +7938,7 @@ pub fn run_native_ui(
             }
 
             let screen_json = mirror::global_screen_status_json();
-            let Ok(sv) = serde_json::from_str(&screen_json) else {
+            let Ok(sv) = serde_json::from_str::<serde_json::Value>(&screen_json) else {
                 return;
             };
             let phase = sv.get("phase").and_then(|v| v.as_str()).unwrap_or("idle");
@@ -8206,6 +8326,9 @@ pub fn run_native_ui(
             u.set_airplay_audio_telemetry(SharedString::from(audio_pres.telemetry_text.as_str()));
             u.set_audio_status_banner(SharedString::from(audio_pres.banner_text.as_str()));
 
+            #[cfg(not(windows))]
+            linux_shell::sync_video_state(&u, effective_phase, &effective_stage);
+
             // DirectComposition Layer 0 Visibility Gate & True Sequoia Blur-to-Sharp Reveal (`280 ms`)
             if let Some(ref p) = *pipe_rc.borrow() {
                 let want_vis = should_video_hwnd_be_visible(effective_phase, &effective_stage);
@@ -8518,6 +8641,8 @@ pub fn run_native_ui(
     if let Some(mut p) = pipeline.borrow_mut().take() {
         p.shutdown();
     }
+    #[cfg(not(windows))]
+    linux_shell::shutdown();
     let _ = ui.hide();
     shutdown_active_dcomp_host();
     std::thread::spawn(|| {
@@ -10314,7 +10439,7 @@ pub fn run_native_ui_selftest() -> i32 {
                                 && resolve_topbar_status_pill_text("starting", "waiting_airplay", "wifi", true, false) == "AirPlay Siap"
                                 && resolve_topbar_status_pill_text("starting", "waiting_airplay", "wifi", true, true) == "AirPlay Ready";
                             let trace_valid_json =
-                                serde_json::from_str(
+                                serde_json::from_str::<serde_json::Value>(
                                     &airplay::get_airplay_trace_json(),
                                 )
                                 .is_ok();
@@ -10489,8 +10614,8 @@ pub fn run_native_ui_selftest() -> i32 {
                             let topbar_auto_ok = ar_on && ar_off && budgets_ok && main_src.contains("text: \"AUTO\";");
                             let saweria_ok = main_src.contains("Dukung Kreator di Saweria")
                                 && main_src.contains("Support Creator on Saweria")
-                                // Superseded by Tahap 288 V3 / Tahap 293: clean single-row footer "iPhone Link v5.0.2 by Kelvin Daniyar · GPL-3.0"
-                                && main_src.contains("iPhone Link v5.0.2 by")
+                                // Superseded by Tahap 288 V3 / Tahap 293: clean single-row footer "iPhone Link v5.1.0 by Kelvin Daniyar · GPL-3.0"
+                                && main_src.contains("iPhone Link v5.1.0 by")
                                 && main_src.contains("Kelvin Daniyar")
                                 && main_src.contains(" · GPL-3.0")
                                 && !main_src.contains("Forked from")
@@ -10884,6 +11009,16 @@ pub fn run_native_ui_selftest() -> i32 {
 
 #[cfg(test)]
 mod tests {
+    #[test]
+    fn wifi_scan_failure_message_only_for_unfound_scans() {
+        let miss = r#"{"ok":true,"found":false,"message_id":"Pasangkan via USB","message_en":"Pair via USB"}"#;
+        assert_eq!(wifi_scan_failure_message(miss, true).as_deref(), Some("Pair via USB"));
+        assert_eq!(wifi_scan_failure_message(miss, false).as_deref(), Some("Pasangkan via USB"));
+        let hit = r#"{"ok":true,"found":true,"message_en":"Found"}"#;
+        assert_eq!(wifi_scan_failure_message(hit, true), None);
+        assert_eq!(wifi_scan_failure_message("not json", true), None);
+    }
+
     use super::*;
 
     #[test]
@@ -11143,7 +11278,7 @@ mod tests {
             record_ui_action("test_ev", &format!("seq={i}"), None);
         }
         let log_json = ui_action_log_json();
-        let v = serde_json::from_str(&log_json).unwrap();
+        let v = serde_json::from_str::<serde_json::Value>(&log_json).unwrap();
         let arr = v.get("entries").and_then(|x| x.as_array()).unwrap();
         assert_eq!(arr.len(), 64);
         let bad_k = ["kel", "vin"].concat();
@@ -11576,6 +11711,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation, Windows-only")]
     fn test_tahap269_airplay_native_landscape_uses_zero_rotation_840x468_and_returns_portrait() {
         use iphone_link_video::d3d11_context::{D3d11Nv12VramRing, LiveD3d11Gpu};
         use iphone_link_video::mf_decoder::{LiveMfVideoDecoder, VideoCodecKind};
@@ -12530,11 +12667,11 @@ mod tests {
     #[test]
     fn test_tahap282_saweria_footer_dark_light_tokens_and_public_url_allowlist() {
         let main_src = include_str!("../ui/main_window.slint");
-        // Superseded by Tahap 288 V3 / Tahap 293: footer simplified cleanly to "iPhone Link v5.0.2 by Kelvin Daniyar · GPL-3.0"
+        // Superseded by Tahap 288 V3 / Tahap 293: footer simplified cleanly to "iPhone Link v5.1.0 by Kelvin Daniyar · GPL-3.0"
         for needle in [
             "Dukung Kreator di Saweria",
             "Support Creator on Saweria",
-            "iPhone Link v5.0.2 by",
+            "iPhone Link v5.1.0 by",
             "Kelvin Daniyar",
             "https://saweria.co/kelvindaniyar",
             "https://github.com/kelvindaniyar",
@@ -12725,6 +12862,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "needs playfair.dll (FairPlay), which is Windows-only")]
     fn test_tahap285_hybrid_hid_not_blocked_by_airplay_video_and_failsoft_guard() {
         mirror::global_reset_mirror_runtime_for_test();
         let resp = mirror::start_airplay_mirror_session(
@@ -13953,7 +14092,7 @@ mod tests {
             0
         );
         for req in [
-            "iPhone Link v5.0.2 by ",
+            "iPhone Link v5.1.0 by ",
             "Kelvin Daniyar",
             " · GPL-3.0",
             "Dukung Kreator di Saweria",
@@ -14258,6 +14397,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation, Windows-only")]
     fn test_tahap297_iphone11_pro_max_aperture_and_baked_padding_zero_blackbar() {
         use iphone_link_video::d3d11_context::{Rect, VramFrameSnapshot};
         use iphone_link_video::mf_decoder::{resolve_reconciled_aperture_rect, VideoCodecKind};

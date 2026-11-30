@@ -1,5 +1,7 @@
 //! Apple device models dictionary, screen profile detection, and native thread-safe metadata cache.
 
+#[allow(unused_imports)]
+use idevice::{IdeviceService as _, RsdService as _};
 use std::collections::HashMap;
 use std::sync::{Mutex, OnceLock};
 use std::time::{Duration, Instant};
@@ -256,7 +258,7 @@ pub fn discover_devices_with_metadata(force_refresh: bool) -> Vec<DeviceMetadata
             }
 
             let paired = mux.get_pair_record(&d.udid).await.is_ok()
-                || idevice::provider::PairingFile::load_from_lockdown_dir(&d.udid).is_some();
+                || crate::idevice_ext::load_pairing_from_lockdown_dir(&d.udid).is_some();
             let provider = d.to_provider(addr.clone(), "iphone-link");
             let ld_info = tokio::time::timeout(Duration::from_millis(2000), async {
                 let Ok(mut ld) = LockdownClient::connect(&provider).await else {
@@ -268,7 +270,7 @@ pub fn discover_devices_with_metadata(force_refresh: bool) -> Vec<DeviceMetadata
                     .get_pairing_file()
                     .await
                     .ok()
-                    .or_else(|| idevice::provider::PairingFile::load_from_lockdown_dir(&d.udid));
+                    .or_else(|| crate::idevice_ext::load_pairing_from_lockdown_dir(&d.udid));
                 if let Some(pf) = pairing_opt {
                     if ld.start_session(&pf).await.is_ok() {
                         let post = read_info(&mut ld).await;

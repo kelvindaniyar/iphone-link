@@ -26,7 +26,7 @@ pub const HEVC_NAL_VPS: u8 = 32;
 pub const HEVC_NAL_SPS: u8 = 33;
 pub const HEVC_NAL_PPS: u8 = 34;
 
-#[link(name = "kernel32")]
+#[cfg_attr(windows, link(name = "kernel32"))]
 extern "system" {
     fn LoadLibraryW(lpLibFileName: *const u16) -> *mut c_void;
     fn GetProcAddress(hModule: *mut c_void, lpProcName: *const u8) -> *const c_void;
@@ -943,7 +943,7 @@ impl HevcPipelineConfig {
 // TAHAP 262 — PILAR 2: Unified Real COM LiveMfVideoDecoder (HEVC & H.264)
 // ============================================================================
 
-#[link(name = "ole32")]
+#[cfg_attr(windows, link(name = "ole32"))]
 extern "system" {
     fn CoTaskMemFree(pv: *mut c_void);
 }
@@ -4321,6 +4321,7 @@ mod tests {
     use super::*;
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_media_foundation_probe() {
         let res = probe_media_foundation();
         assert!(res.is_ok(), "MF probe failed: {:?}", res.err());
@@ -4365,6 +4366,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap233_annex_b_pli_trigger_and_hevc_sps_extraction() {
         let ring = SharedFrameRing::new();
         let mut dec = MfHevcDecoder::new();
@@ -4447,6 +4449,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap262_real_com_h264_mft_decodes_valid_ipcm_idr_annexb_and_avcc() {
         let frame = build_synthetic_h264_ipcm_idr(64, 64, 0x80, 0);
         assert_eq!((frame.width, frame.height), (64, 64));
@@ -4524,6 +4527,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap262_real_com_h264_midstream_resolution_change_96x64_to_64x96() {
         let gpu = Arc::new(LiveD3d11Gpu::new().expect("LiveD3d11Gpu"));
         let ring = D3d11Nv12VramRing::new();
@@ -4569,6 +4573,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap267_h264_airplay_120_frames_stream_change_and_not_accepting_drain_zero_freeze() {
         let gpu = Arc::new(LiveD3d11Gpu::new().expect("LiveD3d11Gpu"));
         let ring = D3d11Nv12VramRing::new();
@@ -4612,6 +4617,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap269_airplay_h264_portrait_to_landscape_sps_switch_flushes_and_waits_idr_zero_corruption() {
         let gpu = Arc::new(LiveD3d11Gpu::new().expect("LiveD3d11Gpu"));
         let ring = D3d11Nv12VramRing::new();
@@ -4696,6 +4702,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap270_h264_decoder_same_dim_avcc_no_freeze_and_failsafe_unlatch_after_18_frames() {
         // 1. Open-GOP helpers distinguish SEI Recovery Point & I-slice vs P-slice
         let sei_recovery = [0x06u8, 0x06, 0x01, 0x00, 0x80];
@@ -4823,6 +4830,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap271_h264_sps_dim_change_clean_recreate_resumes_continuous_frames() {
         let gpu = Arc::new(LiveD3d11Gpu::new().expect("LiveD3d11Gpu"));
         let ring = D3d11Nv12VramRing::new();
@@ -4914,6 +4922,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap273_non_mod16_888x1920_and_990x2160_stream_change_never_false_drops_frames() {
         let gpu = Arc::new(LiveD3d11Gpu::new().expect("LiveD3d11Gpu"));
         let ring = D3d11Nv12VramRing::new();
@@ -5046,6 +5055,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap273_h264_pick_nv12_keeps_mft_media_type_pure_and_preserves_bt709_color_info() {
         let gpu = Arc::new(LiveD3d11Gpu::new().expect("LiveD3d11Gpu"));
         let ring = D3d11Nv12VramRing::new();
@@ -5070,6 +5080,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap274_empty_dpb_waits_for_idr_without_18frame_pframe_glitch_and_clean_teardown() {
         let gpu = Arc::new(LiveD3d11Gpu::new().expect("LiveD3d11Gpu"));
         let ring = D3d11Nv12VramRing::new();
@@ -5160,6 +5171,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap276_h264_low_latency_mode_and_8frame_250ms_vfr_failsafe_with_sps_pps_prepend() {
         let gpu = Arc::new(LiveD3d11Gpu::new().expect("LiveD3d11Gpu"));
         let ring = D3d11Nv12VramRing::new();
@@ -5219,6 +5231,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap277_d3d11_multithread_protected_and_dxva_subresource_stride_safety() {
         let gpu = Arc::new(LiveD3d11Gpu::new().expect("LiveD3d11Gpu"));
         assert!(ensure_d3d11_multithread_protected(&gpu));
@@ -5319,6 +5332,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap277_empty_dpb_blocks_premature_pframe_for_30pkts_1800ms_and_never_flushes_on_not_accepting() {
         assert_eq!(H264_MAX_CONSECUTIVE_INPUT_ERRORS_BEFORE_FLUSH, 5);
 
@@ -5470,6 +5484,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap279_real_com_mft_decodes_994x2160_with_263_to_504b_pframes_never_drops_to_64x64() {
         let gpu = Arc::new(LiveD3d11Gpu::new().expect("LiveD3d11Gpu"));
         let ring = D3d11Nv12VramRing::new();
@@ -5547,6 +5562,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap279_parse_h264_sps_rejects_16x32_and_forbidden_zero_bit_and_zero_based_h264_pts() {
         // 1. Synthesize real Baseline SPS for invalid <64 dims (16x32, 32x32, 48x48) -> MUST reject!
         let make_sps = |hdr: u8, mb_w: u32, mb_h: u32| -> Vec<u8> {
@@ -5622,6 +5638,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap285_mf_decoder_old_gpu_dxva_reject_software_fallback() {
         // 1. Decision helper: ONLY retries HEVC 1x before first decoded frame; H264 is 100% untouched
         assert!(should_retry_hevc_software_mft_fallback(VideoCodecKind::Hevc, true, 0, false));

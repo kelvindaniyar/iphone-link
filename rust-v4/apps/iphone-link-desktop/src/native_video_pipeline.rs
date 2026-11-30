@@ -2220,6 +2220,8 @@ mod tests {
     use iphone_link_video::mf_decoder::build_synthetic_h264_ipcm_idr;
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation, Windows-only")]
     fn test_tahap263_live_video_pipeline_routes_h264_avcc_to_d3d11_present_zero_webview2() {
         let _hid_guard = iphone_link_apple::hid::HID_TEST_SERIAL_LOCK
             .lock()
@@ -2279,6 +2281,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation, Windows-only")]
     fn test_tahap266_auto_to_stop_to_airplay_h264_reconfigures_composition_decoder_cleanly() {
         let _hid_guard = iphone_link_apple::hid::HID_TEST_SERIAL_LOCK
             .lock()
@@ -2358,6 +2362,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation, Windows-only")]
     fn test_tahap267_airplay_h264_continuous_present_and_midstream_resolution_change() {
         let _hid_guard = hid::HID_TEST_SERIAL_LOCK
             .lock()
@@ -2629,6 +2635,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation, Windows-only")]
     fn test_tahap274_calm_watchdog_60pkts_3500ms_grace_reset_and_20x_orientation_endurance() {
         use iphone_link_video::mf_decoder::{
             build_synthetic_h264_ipcm_idr_cropped, build_synthetic_h264_p_skip_cropped_with_aud_sei,
@@ -2745,6 +2753,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation, Windows-only")]
     fn test_tahap276_vfr_sparse_frames_advance_presented_and_dcomp_commits_without_stall() {
         use iphone_link_video::mf_decoder::{
             build_synthetic_h264_ipcm_idr_cropped, build_synthetic_h264_p_skip_cropped_with_aud_sei,
@@ -2906,7 +2916,7 @@ mod tests {
         assert!(raw.contains(r#""dcompCommits":1"#), "{raw}");
         assert!(raw.contains(r#""tcpVideoPackets":1"#), "{raw}");
         assert!(
-            serde_json::from_str(&raw).is_ok(),
+            serde_json::from_str::<serde_json::Value>(&raw).is_ok(),
             "stall dump must be valid JSON: {raw}"
         );
         assert!(!raw.contains("192.168."), "Zero PII allowed in dump: {raw}");
@@ -2974,6 +2984,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation, Windows-only")]
     fn test_tahap278_three_consecutive_airplay_reconnects_zero_pre_decoder_packet_loss() {
         use iphone_link_apple::hid;
         use iphone_link_apple::mirror;
@@ -3085,6 +3097,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation, Windows-only")]
     fn test_tahap278_infinite_gop_500_pframes_and_repeated_994x2160_avcc_zero_watchdog_kill() {
         use iphone_link_apple::hid;
         use iphone_link_apple::mirror;
@@ -3182,6 +3196,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation, Windows-only")]
     fn test_tahap279_orientation_switch_waits_clean_idr_without_force_unlatch_and_watchdog_preserves_healthy_mft() {
         use iphone_link_apple::hid;
         use iphone_link_apple::mirror;

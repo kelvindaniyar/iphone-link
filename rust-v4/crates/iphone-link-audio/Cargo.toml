@@ -1,6 +1,11 @@
 [package]
 name = "iphone-link-audio"
-version = "5.0.2"
+version = "5.1.0"
 edition = "2021"
 
 [dependencies]
+
+[target.'cfg(unix)'.dependencies]
+iphone-link-ffmpeg = { path = "../iphone-link-ffmpeg" }
+libloading = "0.8"
+iphone-link-win32-stubs = { path = "../iphone-link-win32-stubs" }

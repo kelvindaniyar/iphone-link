@@ -87,7 +87,7 @@ impl ReceiverInfo<'_> {
         let mut res = Dictionary::new();
         let qualifier = content_type
             .filter(|t| t.to_ascii_lowercase().contains("binary-plist"))
-            .and_then(|_| plist::from_bytes(body).ok())
+            .and_then(|_| crate::plist_ext::from_bytes(body).ok())
             .and_then(|v| {
                 v.as_dictionary()?
                     .get("qualifier")?
@@ -116,7 +116,7 @@ impl ReceiverInfo<'_> {
         // When iOS sends GET /info with a non-empty Content-Type (qualifier query),
         // reply ONLY with the qualifier dictionary (not the full info blob).
         if content_type.is_some_and(|t| !t.trim().is_empty()) {
-            return plist::to_bytes_bplist00(&Value::Dictionary(res)).unwrap_or_default();
+            return crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(res)).unwrap_or_default();
         }
 
         let (lo, hi) = feature_bits(self.hevc);
@@ -184,6 +184,6 @@ impl ReceiverInfo<'_> {
             ])]),
         );
 
-        plist::to_bytes_bplist00(&Value::Dictionary(res)).unwrap_or_default()
+        crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(res)).unwrap_or_default()
     }
 }

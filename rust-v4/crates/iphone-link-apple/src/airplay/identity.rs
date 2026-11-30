@@ -46,14 +46,7 @@ impl AirPlayIdentity {
                 return Some(PathBuf::from(s.trim()));
             }
         }
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            return Some(
-                PathBuf::from(local)
-                    .join("iPhoneLink")
-                    .join("airplay_identity.json"),
-            );
-        }
-        None
+        crate::app_paths::unified_localappdata_dir().map(|d| d.join("airplay_identity.json"))
     }
 
     pub fn load_default() -> Self {
@@ -79,7 +72,7 @@ impl AirPlayIdentity {
 
     pub fn load_or_create(path: &Path) -> Self {
         if let Ok(raw) = std::fs::read_to_string(path) {
-            if let Ok(val) = serde_json::from_str(&raw) {
+            if let Ok(val) = serde_json::from_str::<serde_json::Value>(&raw) {
                 let seed_opt = val
                     .get("seed")
                     .and_then(|v| v.as_str())

@@ -24,7 +24,7 @@ use iphone_link_apple::hid::{
 use iphone_link_apple::mirror;
 use iphone_link_video::video_hwnd::{StageKeyEvent, StagePointerEvent};
 
-#[link(name = "kernel32")]
+#[cfg_attr(windows, link(name = "kernel32"))]
 extern "system" {
     fn LoadLibraryW(lpLibFileName: *const u16) -> *mut c_void;
     fn GetProcAddress(hModule: *mut c_void, lpProcName: *const i8) -> *mut c_void;
@@ -1155,6 +1155,27 @@ pub fn dispatch_char_with_shift_latching(ch: char) -> bool {
     false
 }
 
+/// Maps a Slint key-event character for a non-printable key (Enter, arrows, ...) to its Win32 VK code,
+/// the key space `dispatch_nonchar_vk` understands.
+pub fn slint_key_to_vk(ch: char) -> Option<u16> {
+    Some(match ch {
+        '\n' | '\r' => 0x0D,
+        '\u{8}' => 0x08,
+        '\t' => 0x09,
+        '\u{1b}' => 0x1B,
+        '\u{7f}' => 0x2E,
+        '\u{F700}' => 0x26, // Up
+        '\u{F701}' => 0x28, // Down
+        '\u{F702}' => 0x25, // Left
+        '\u{F703}' => 0x27, // Right
+        '\u{F729}' => 0x24, // Home
+        '\u{F72B}' => 0x23, // End
+        '\u{F72C}' => 0x21, // PageUp
+        '\u{F72D}' => 0x22, // PageDown
+        _ => return None,
+    })
+}
+
 /// Dispatches a 1-step HID key press + release by VK code (used for non-character keys: Enter, Backspace, Arrows, etc.).
 pub fn dispatch_nonchar_vk(vk: u16) -> bool {
     // Only dispatch navigation/control keys here; printable ASCII goes via WM_CHAR + Shift Latching
@@ -1385,6 +1406,15 @@ impl NativeInputRouter {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn slint_special_keys_map_to_supported_vk_codes() {
+        for (ch, vk) in [('\n', 0x0D), ('\u{8}', 0x08), ('\u{F702}', 0x25), ('\u{F701}', 0x28)] {
+            assert_eq!(slint_key_to_vk(ch), Some(vk));
+            assert!(vk_to_hid_usage(vk).is_some(), "vk {vk:#x} has a HID usage");
+        }
+        assert_eq!(slint_key_to_vk('a'), None);
+    }
 
     #[test]
     fn test_native_input_shortcuts_wheel_and_vk_hid_mapping() {

@@ -1,13 +1,20 @@
 #![windows_subsystem = "windows"]
-//! iPhone Link v5.0.2 Native Rust Desktop Engine Entry Point (Default Zero-WebView2).
+//! iPhone Link v5.1.0 Native Rust Desktop Engine Entry Point (Default Zero-WebView2).
+
+// Win32 symbols referenced by Windows-only paths resolve to failing stubs off Windows.
+#[cfg(not(windows))]
+extern crate iphone_link_win32_stubs;
 
 pub mod dcomp_presenter;
 pub mod i18n;
+#[cfg(unix)]
+pub mod linux_video;
 pub mod link_grabber;
 pub mod native_input;
 pub mod native_preview;
 pub mod native_ui;
 pub mod native_video_pipeline;
+pub mod os_compat;
 pub mod tray_native;
 pub mod ocr_engine;
 pub mod server_v4;
@@ -17,7 +24,7 @@ pub mod window_dwm;
 use std::env;
 use std::ffi::{OsStr, OsString};
 use std::net::{IpAddr, Ipv4Addr};
-use std::os::windows::ffi::OsStrExt;
+use crate::os_compat::OsStrExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
@@ -86,7 +93,7 @@ fn find_zlaac_dll() -> Option<PathBuf> {
 }
 
 fn run_self_test() -> i32 {
-    println!("=== iPhone Link v5.0.2 Native Rust Self-Test ===");
+    println!("=== iPhone Link v5.1.0 Native Rust Self-Test ===");
 
     // 1. Model Resolution & Screen Type Detection
     let model_18_1 = resolve_apple_model("iPhone18,1");
@@ -358,9 +365,9 @@ fn run_self_test() -> i32 {
         && dwm_info.elapsed_ms < 150;
 
     // OTA Updater verification
-    let v5 = Semver::parse("v5.0.2").unwrap();
+    let v5 = Semver::parse("v5.1.0").unwrap();
     let v4 = Semver::parse("v4.0.0").unwrap();
-    let semver_passed = v5.is_newer_than(&v4) && crate::updater::CURRENT_VERSION == "5.0.2";
+    let semver_passed = v5.is_newer_than(&v4) && crate::updater::CURRENT_VERSION == "5.1.0";
     let hash_passed = verify_sha256(b"abc", "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad");
     let config_protect_passed = is_protected_config_file("user_settings.json")
         && is_protected_config_file("wifi_state.json")
@@ -457,7 +464,7 @@ fn run_self_test() -> i32 {
     // Structured JSON result
     let json_output = format!(r#"{{
   "status": "{}",
-  "version": "5.0.2",
+  "version": "5.1.0",
   "edition": "100% Pure Native Rust (Zero Python & Zero PowerShell)",
   "zero_python_runtime": true,
   "zero_powershell_runtime": true,
@@ -785,7 +792,7 @@ const JOB_OBJECT_LIMIT_KILL_ON_JOB_CLOSE: u32 = 0x2000;
 const JOB_OBJECT_EXTENDED_LIMIT_INFORMATION_CLASS: i32 = 9;
 const CREATE_NO_WINDOW: u32 = 0x08000000;
 
-#[link(name = "kernel32")]
+#[cfg_attr(windows, link(name = "kernel32"))]
 extern "system" {
     fn AttachConsole(dwProcessId: u32) -> i32;
     fn CreateJobObjectW(lpJobAttributes: *mut std::ffi::c_void, lpName: *const u16) -> *mut std::ffi::c_void;
@@ -872,11 +879,12 @@ pub fn unblock_directory_zone_identifiers(root_dir: &Path) -> usize {
     removed
 }
 
-#[link(name = "ole32")]
+#[cfg_attr(windows, link(name = "ole32"))]
 extern "system" {
     fn CoInitializeEx(pvReserved: *mut std::ffi::c_void, dwCoInit: u32) -> i32;
 }
 
+#[cfg(windows)]
 fn spawn_coredevice_worker() {
     use std::os::windows::process::CommandExt;
 
@@ -1168,7 +1176,7 @@ fn main() {
                 let _ = AttachConsole(0xFFFFFFFF);
                 let _ = CoInitializeEx(std::ptr::null_mut(), 2);
             }
-            println!("=== iPhone Link v5.0.2 Native Rust UI Self-Test ===");
+            println!("=== iPhone Link v5.1.0 Native Rust UI Self-Test ===");
             let web_dir = find_web_dir();
             match window_dwm::run_ui_self_test(&web_dir) {
                 Ok(res) => {
@@ -1311,6 +1319,7 @@ fn main() {
             unsafe {
                 let _ = CoInitializeEx(std::ptr::null_mut(), 2);
             }
+            #[cfg(windows)]
             if args.iter().any(|a| a == "--legacy-python-worker") {
                 spawn_coredevice_worker();
             }
@@ -1382,6 +1391,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "NTFS Zone.Identifier streams, Windows-only")]
     fn test_unblock_directory_zone_identifiers_removes_motw_ads() {
         let base = std::env::temp_dir().join(format!(
             "iphone_link_t185_unblock_test_{}",

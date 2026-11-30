@@ -1132,12 +1132,12 @@ struct WinPoint {
     y: i32,
 }
 
-#[link(name = "kernel32")]
+#[cfg_attr(windows, link(name = "kernel32"))]
 extern "system" {
     fn GetModuleHandleW(lpModuleName: *const u16) -> isize;
 }
 
-#[link(name = "user32")]
+#[cfg_attr(windows, link(name = "user32"))]
 extern "system" {
     fn RegisterClassExW(lpwcx: *const WndClassExW) -> u16;
     fn CreateWindowExW(
@@ -1179,7 +1179,7 @@ extern "system" {
     fn GetKeyState(nVirtKey: i32) -> i16;
 }
 
-#[link(name = "gdi32")]
+#[cfg_attr(windows, link(name = "gdi32"))]
 extern "system" {
     fn CreateRectRgn(x1: i32, y1: i32, x2: i32, y2: i32) -> isize;
     fn CombineRgn(hrgnDst: isize, hrgnSrc1: isize, hrgnSrc2: isize, iMode: i32) -> i32;
@@ -4251,6 +4251,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap262_live_video_hwnd_1000_frames_present_resize_snapshot_lt_5ms_and_autorotate() {
         use crate::autorotate::run_32_autorotate_scenarios_self_test;
         use crate::mf_decoder::{
@@ -4349,6 +4350,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap265_d3d11_video_color_info_vui_and_dxgi_colorspace_mapping() {
         use crate::d3d11_context::{
             VideoColorInfo, VideoColorMatrix, DXGI_COLOR_SPACE_YCBCR_FULL_G22_LEFT_P601,
@@ -4402,6 +4404,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap272_purge_stale_video_buffers_and_deterministic_bt709_vp_pipeline() {
         use crate::d3d11_context::{
             D3d11Nv12VramRing, LiveD3d11Gpu, VideoColorInfo, VideoColorMatrix,
@@ -4478,6 +4481,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap273_present_latest_never_purges_hot_path_and_orientation_switch_purges_cleanly() {
         use crate::d3d11_context::{D3d11Nv12VramRing, LiveD3d11Gpu, VideoColorInfo};
         use crate::mf_decoder::write_nv12_from_rgb_sampler;
@@ -4536,6 +4540,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap274_seamless_transition_holds_last_frame_zero_black_clear_and_overwrites_dual_backbuffer() {
         use crate::d3d11_context::{D3d11Nv12VramRing, LiveD3d11Gpu, VideoColorInfo};
         use crate::mf_decoder::write_nv12_from_rgb_sampler;
@@ -4608,6 +4613,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap274_atomic_per_frame_rotation_switches_90cw_to_0_on_exact_frame_boundary() {
         use crate::d3d11_context::{D3d11Nv12VramRing, LiveD3d11Gpu, VideoColorInfo};
         use crate::mf_decoder::write_nv12_from_rgb_sampler;
@@ -4692,6 +4698,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap275_adaptive_portrait_scaling_990x2160_888x1920_640x1388_keeps_per_frame_src_rect_and_zero_black() {
         use crate::d3d11_context::{
             D3d11Nv12VramRing, LiveD3d11Gpu, VideoColorInfo, D3D11_MAP_WRITE_DISCARD,
@@ -4790,6 +4797,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap276_force_repaint_on_fullscreen_toggle_presents_cached_vfr_frame_immediately() {
         use crate::d3d11_context::{
             D3d11Nv12VramRing, LiveD3d11Gpu, VideoColorInfo, D3D11_MAP_WRITE_DISCARD,
@@ -4877,6 +4885,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap277_resize_buffers_atomically_repaints_cached_frame_zero_black_flash() {
         use crate::d3d11_context::{VideoColorInfo, D3D11_MAP_WRITE_DISCARD};
         use crate::mf_decoder::write_nv12_from_rgb_sampler;
@@ -4964,6 +4973,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap278_stateless_zero_letterbox_and_zero_pillarbox_across_vertical_horizontal_manual_rotate() {
         use crate::d3d11_context::{
             D3d11Nv12VramRing, LiveD3d11Gpu, VideoColorInfo, D3D11_MAP_WRITE_DISCARD,
@@ -5078,6 +5088,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap280_live_video_hwnd_hd_shader_present_resize_buffers_and_trace_counters() {
         use crate::d3d11_context::{
             D3d11Nv12VramRing, LiveD3d11Gpu, VideoColorInfo, D3D11_MAP_WRITE_DISCARD,
@@ -5169,6 +5180,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap281_airplay_keeps_zero_cas_while_hevc_uses_0_28() {
         use crate::d3d11_context::{
             D3d11Nv12VramRing, LiveD3d11Gpu, VideoColorInfo, D3D11_MAP_WRITE_DISCARD,
@@ -5254,6 +5266,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap283_real_d3d11_nv12_autorotate_probe_rgb_order_and_airplay_bypass() {
         use crate::autorotate::{analyze_frame_grid, OrientationMode, ProbeGrid120x260};
         use crate::d3d11_context::{
@@ -5329,6 +5342,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation / Win32 windowing, Windows-only")]
     fn test_tahap284_real_d3d11_autorotate_probe_uses_untrimmed_coded_rect() {
         use crate::autorotate::ProbeGrid120x260;
         use crate::d3d11_context::{

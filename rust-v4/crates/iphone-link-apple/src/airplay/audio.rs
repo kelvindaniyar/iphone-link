@@ -394,7 +394,7 @@ fn load_zlaac_api() -> Result<&'static ZlAacApi, String> {
     let res = ZLAAC_API.get_or_init(|| {
         use std::os::windows::ffi::OsStrExt;
 
-        #[link(name = "kernel32")]
+        #[cfg_attr(windows, link(name = "kernel32"))]
         extern "system" {
             fn LoadLibraryW(lp_lib_file_name: *const u16) -> *mut c_void;
             fn GetProcAddress(h_module: *mut c_void, lp_proc_name: *const u8) -> *const c_void;
@@ -1036,7 +1036,7 @@ struct ScopedTimerResolution(u32);
 #[cfg(windows)]
 impl ScopedTimerResolution {
     fn new(period_ms: u32) -> Self {
-        #[link(name = "winmm")]
+        #[cfg_attr(windows, link(name = "winmm"))]
         extern "system" {
             fn timeBeginPeriod(u_period: u32) -> u32;
         }
@@ -1050,7 +1050,7 @@ impl ScopedTimerResolution {
 #[cfg(windows)]
 impl Drop for ScopedTimerResolution {
     fn drop(&mut self) {
-        #[link(name = "winmm")]
+        #[cfg_attr(windows, link(name = "winmm"))]
         extern "system" {
             fn timeEndPeriod(u_period: u32) -> u32;
         }
@@ -1107,7 +1107,7 @@ mod waveout_native {
         reserved: usize,
     }
 
-    #[link(name = "winmm")]
+    #[cfg_attr(windows, link(name = "winmm"))]
     extern "system" {
         fn waveOutOpen(
             phwo: *mut *mut c_void,

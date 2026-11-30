@@ -7,6 +7,8 @@
 //! - Direct Unicast DNS-SD query (`< 10 ms`) + Parallel `/24` port `62078` subnet scanner
 //! - `RemotePairingClient` + `connect_tls_psk_tunnel_native` + `TCP_NODELAY` & Windows `SIO_TCP_SET_ACK_FREQUENCY`
 
+#[allow(unused_imports)]
+use idevice::{IdeviceService as _, RsdService as _};
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::fs;
 use std::io::{Read, Write};
@@ -35,7 +37,12 @@ use crate::wifi_discovery::{
     REMOTEPAIRING_SERVICE,
 };
 
-pub use idevice::remote_pairing::{compute_auth_tag, compute_auth_tag_bytes, validate_auth_tag};
+pub use idevice::remote_pairing::compute_auth_tag;
+
+/// True when `auth_tag` (base64 TXT record) matches `SipHash(alt_irk, identifier)`.
+pub fn validate_auth_tag(alt_irk: &[u8], identifier: &str, auth_tag: &str) -> bool {
+    idevice::remote_pairing::PeerDevice::validate_auth_tag(alt_irk, identifier, auth_tag)
+}
 
 pub const APPLE_MOBDEV2_SERVICE: &str = "_apple-mobdev2._tcp.local.";
 
@@ -45,7 +52,7 @@ const NAMESPACE_DNS: [u8; 16] = [
 ];
 
 #[cfg(windows)]
-#[link(name = "ws2_32")]
+#[cfg_attr(windows, link(name = "ws2_32"))]
 extern "system" {
     fn setsockopt(
         s: usize,
@@ -259,7 +266,7 @@ pub fn host_identifier(hostname: &str) -> String {
 pub fn hostname() -> String {
     #[cfg(windows)]
     {
-        #[link(name = "kernel32")]
+        #[cfg_attr(windows, link(name = "kernel32"))]
         extern "system" {
             fn GetComputerNameExW(
                 name_type: i32,
@@ -313,8 +320,8 @@ pub fn record_dirs() -> Vec<PathBuf> {
         }
     }
     let mut dirs = Vec::new();
-    if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-        dirs.push(PathBuf::from(local).join("iPhoneLink").join("pairing"));
+    if let Some(data) = crate::app_paths::unified_localappdata_dir() {
+        dirs.push(data.join("pairing"));
     }
     if let Some(home) = std::env::var_os("USERPROFILE").or_else(|| std::env::var_os("HOME")) {
         dirs.push(PathBuf::from(home).join(".pymobiledevice3"));
@@ -341,7 +348,7 @@ pub fn records(dir: &Path) -> Vec<Record> {
         else {
             continue;
         };
-        let Ok(val) = plist::from_file(entry.path()) else {
+        let Ok(val) = plist::Value::from_file(entry.path()) else {
             continue;
         };
         let Some(d) = val.into_dictionary() else {
@@ -416,9 +423,14 @@ pub fn save_remote_record_with_unlock_key(
             errors.push(format!("create pairing dir {}: {e}", dir.display()));
             continue;
         }
+        // The record holds the host's private pairing key.
+        crate::app_paths::restrict_to_owner(&dir);
         let path = dir.join(format!("remote_{udid}.plist"));
         match plist::to_file_xml(&path, &val) {
-            Ok(()) => written.push(path),
+            Ok(()) => {
+                crate::app_paths::restrict_to_owner(&path);
+                written.push(path)
+            }
             Err(e) => errors.push(format!("write {}: {e}", path.display())),
         }
     }
@@ -443,7 +455,7 @@ pub fn rp_file(r: &Record, identifier: &str) -> Result<RpPairingFile, String> {
     d.insert("private_key".into(), plist::Value::Data(r.private_key.clone()));
     d.insert("identifier".into(), plist::Value::String(identifier.to_string()));
     d.insert("alt_irk".into(), plist::Value::Data(r.peer_alt_irk.to_vec()));
-    let bytes = plist::to_bytes_xml(&plist::Value::Dictionary(d))
+    let bytes = crate::plist_ext::to_bytes_xml(&plist::Value::Dictionary(d))
         .map_err(|e| format!("pair record xml: {e}"))?;
     RpPairingFile::from_bytes(&bytes).map_err(|e| format!("pair record parse: {e}"))
 }
@@ -496,7 +508,7 @@ pub fn load_wifi_state_value() -> Value {
             "updated_at": ""
         });
     };
-    let Ok(mut val) = serde_json::from_str(&raw) else {
+    let Ok(mut val) = serde_json::from_str::<serde_json::Value>(&raw) else {
         return json!({
             "devices": {},
             "enabled_udids": [],
@@ -1254,7 +1266,7 @@ pub fn verify_lockdown_query_type(
     );
     req.insert("Request".into(), plist::Value::String("QueryType".into()));
 
-    let Ok(body) = plist::to_bytes_xml(&plist::Value::Dictionary(req)) else {
+    let Ok(body) = crate::plist_ext::to_bytes_xml(&plist::Value::Dictionary(req)) else {
         return false;
     };
     let len = body.len() as u32;
@@ -1275,7 +1287,7 @@ pub fn verify_lockdown_query_type(
     if stream.read_exact(&mut resp_buf).is_err() {
         return false;
     }
-    let Ok(val) = plist::from_bytes(&resp_buf) else {
+    let Ok(val) = crate::plist_ext::from_bytes(&resp_buf) else {
         return false;
     };
     let Some(dict) = val.as_dictionary() else {
@@ -1589,7 +1601,7 @@ impl WifiStatusPayload {
     }
 
     pub fn to_json_string(&self) -> String {
-        self.to_json_value().to_json_string()
+        self.to_json_value().to_string()
     }
 
     /// Full `/api/wifi` HTTP JSON response with top-level & nested `"wifi"` parity fields.
@@ -1601,7 +1613,7 @@ impl WifiStatusPayload {
         root.insert("ok".into(), Value::Bool(true));
         root.insert("native".into(), Value::Bool(true));
         root.insert("wifi".into(), self.to_json_value());
-        Value::Object(root).to_json_string()
+        Value::Object(root).to_string()
     }
 }
 
@@ -1640,7 +1652,7 @@ fn enrich_wifi_device_metadata_over_lockdown(ip: &str, udid: &str, timeout_ms: u
         req.insert("ProtocolVersion".into(), plist::Value::String("2".into()));
         req.insert("Request".into(), plist::Value::String("GetValue".into()));
         req.insert("Key".into(), plist::Value::String(key.into()));
-        let body = plist::to_bytes_xml(&plist::Value::Dictionary(req)).ok()?;
+        let body = crate::plist_ext::to_bytes_xml(&plist::Value::Dictionary(req)).ok()?;
         let len = body.len() as u32;
         s.write_all(&len.to_be_bytes()).ok()?;
         s.write_all(&body).ok()?;
@@ -1653,7 +1665,7 @@ fn enrich_wifi_device_metadata_over_lockdown(ip: &str, udid: &str, timeout_ms: u
         }
         let mut rbuf = vec![0u8; rlen];
         s.read_exact(&mut rbuf).ok()?;
-        let val = plist::from_bytes(&rbuf).ok()?;
+        let val = crate::plist_ext::from_bytes(&rbuf).ok()?;
         val.as_dictionary()?
             .get("Value")
             .and_then(|v| v.as_string())
@@ -2183,8 +2195,9 @@ pub fn prepare_wifi_over_usb(udid: Option<&str>) -> Result<WifiPairResult, Strin
                 .await
                 .map_err(|e| format!("connect {e}"))?;
             let mut rp_stream = service
-                .into_inner_stream()
-                .map_err(|e| format!("stream {e}"))?;
+                .idevice
+                .get_socket()
+                .ok_or_else(|| "stream: lockdown service has no socket".to_string())?;
             crate::rp_wifi_tls::pair_usb_remotepairing_lockdown(
                 &mut rp_stream,
                 &host,
@@ -2368,6 +2381,12 @@ pub fn scan_wifi_json(udid: Option<&str>, timeout_ms: u64) -> String {
                 "iPhone did not respond on LAN yet. Ensure Wi-Fi is active and iPhone is unlocked.".to_string(),
             )
         }
+    } else if target_udid.is_none() {
+        // Wi-Fi mirroring needs a RemotePairing record, which only a USB session can create.
+        (
+            "iPhone belum dipasangkan dengan PC ini. Colok iPhone via USB sekali, ketuk Percayai, lalu klik Atur Wi-Fi. Setelah itu kabel boleh dicabut.".to_string(),
+            "This iPhone is not paired with this PC yet. Connect it via USB once, tap Trust, then click Set Up Wi-Fi. After that you can unplug the cable.".to_string(),
+        )
     } else {
         (
             "iPhone belum ditemukan di jaringan lokal. Pastikan PC & iPhone berada di Wi-Fi yang sama.".to_string(),
@@ -2385,7 +2404,7 @@ pub fn scan_wifi_json(udid: Option<&str>, timeout_ms: u64) -> String {
     obj.insert("wifi".into(), wifi_st.to_json_value());
     obj.insert("message_id".into(), Value::String(msg_id));
     obj.insert("message_en".into(), Value::String(msg_en));
-    Value::Object(obj).to_json_string()
+    Value::Object(obj).to_string()
 }
 
 /// Runs 1-time USB Wi-Fi Lockdown & RemotePairing setup and returns `/api/wifi/pair` JSON.
@@ -2398,7 +2417,7 @@ pub fn pair_wifi_json(udid: Option<&str>) -> String {
                 _ => Map::new(),
             };
             obj.insert("wifi".into(), wifi_st.to_json_value());
-            Value::Object(obj).to_json_string()
+            Value::Object(obj).to_string()
         }
         Err(err) => {
             let clean_err = crate::diag_log::sanitize_ui_no_raw_udid(&err);
@@ -2427,7 +2446,7 @@ pub fn pair_wifi_json(udid: Option<&str>) -> String {
             obj.insert("wifi".into(), wifi_st.to_json_value());
             obj.insert("message_id".into(), Value::String(msg_id));
             obj.insert("message_en".into(), Value::String(msg_en));
-            Value::Object(obj).to_json_string()
+            Value::Object(obj).to_string()
         }
     }
 }
@@ -2436,10 +2455,13 @@ pub fn pair_wifi_json(udid: Option<&str>) -> String {
 // Wireless Tunnel (`RemotePairingClient` -> `TLS-PSK` -> `Adapter` -> `RsdHandshake`)
 // ============================================================================
 
+/// Wi-Fi RemotePairing control channel kept alive for the tunnel's lifetime.
+pub type RpControl = RemotePairingClient<RpPairingSocket<Box<dyn ReadWrite>>>;
+
 pub struct Tunnel {
     pub adapter: Adapter,
     pub rsd_port: u16,
-    pub control: RemotePairingClient<Box<dyn ReadWrite>>,
+    pub control: RpControl,
 }
 
 /// Raw unlocked CoreDevice IPv6 tunnel stream + control channel returned over Wi-Fi `RemotePairing`.
@@ -2448,9 +2470,8 @@ pub struct RawWifiCdTunnel {
     pub client_ip: std::net::Ipv6Addr,
     pub server_ip: std::net::Ipv6Addr,
     pub rsd_port: u16,
-    pub control: RemotePairingClient<Box<dyn ReadWrite>>,
+    pub control: RpControl,
     pub mtu: usize,
-    pub loopback_target: Option<SocketAddr>,
 }
 
 async fn connect_raw_inner(addr: SocketAddr, record: &Record) -> Result<RawWifiCdTunnel, String> {
@@ -2505,15 +2526,13 @@ async fn connect_raw_inner(addr: SocketAddr, record: &Record) -> Result<RawWifiC
         IpAddr::V6(v6) => v6,
         IpAddr::V4(v4) => v4.to_ipv6_mapped(),
     };
-    let loopback_target = info.rsd_loopback_port.map(|p| SocketAddr::new(addr.ip(), p));
     Ok(RawWifiCdTunnel {
-        stream: tunnel.into_inner(),
+        stream: Box::new(tunnel.into_inner()),
         client_ip: to_v6(ours),
         server_ip: to_v6(theirs),
         rsd_port: info.server_rsd_port,
         control,
         mtu: info.mtu as usize,
-        loopback_target,
     })
 }
 
@@ -2521,11 +2540,10 @@ async fn connect_raw_inner(addr: SocketAddr, record: &Record) -> Result<RawWifiC
 pub async fn connect(addr: SocketAddr, record: &Record) -> Result<Tunnel, String> {
     let raw = connect_raw_inner(addr, record).await?;
     let mut adapter = Adapter::new(
-        raw.stream,
+        Box::new(raw.stream),
         IpAddr::V6(raw.client_ip),
         IpAddr::V6(raw.server_ip),
-    )
-    .with_loopback_target(raw.loopback_target);
+    );
     adapter.set_mss(raw.mtu.saturating_sub(60));
     Ok(Tunnel {
         adapter,
@@ -2591,7 +2609,7 @@ mod tests {
         );
         let irk: [u8; 16] = core::array::from_fn(|i| i as u8);
         let ident = "D45C330B-B1B7-4E60-842C-C3ED8C81C91B";
-        let tag = compute_auth_tag(&irk, ident);
+        let tag = crate::plist_ext::base64_encode(&compute_auth_tag(&irk, ident));
         assert_eq!(tag, "MxMIjju5");
         assert!(auth_tag_matches(&irk, ident, &tag));
         assert!(!auth_tag_matches(&[0u8; 16], ident, &tag));
@@ -2649,7 +2667,7 @@ mod tests {
                         "UniqueDeviceID".into(),
                         plist::Value::String("00008150-TESTWIFI".into()),
                     );
-                    let rb = plist::to_bytes_xml(&plist::Value::Dictionary(resp)).unwrap();
+                    let rb = crate::plist_ext::to_bytes_xml(&plist::Value::Dictionary(resp)).unwrap();
                     let _ = s.write_all(&(rb.len() as u32).to_be_bytes());
                     let _ = s.write_all(&rb);
                     let _ = s.flush();
@@ -2686,6 +2704,26 @@ mod tests {
     }
 
     #[test]
+    fn scan_without_pairing_record_asks_for_usb_pairing_first() {
+        let _guard = MOCK_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp_root = std::env::temp_dir().join(format!("iphone_link_unpaired_scan_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_root);
+        fs::create_dir_all(&tmp_root).unwrap();
+        std::env::set_var("IPHONE_LINK_WIFI_STATE_PATH", tmp_root.join("wifi_state.json"));
+        std::env::set_var("IPHONE_LINK_PAIRING_DIR", tmp_root.join("pairing"));
+        crate::connection::set_loopback_only_test_mode(true);
+
+        let out: serde_json::Value = serde_json::from_str(&scan_wifi_json(None, 250)).unwrap();
+
+        crate::connection::set_loopback_only_test_mode(false);
+        std::env::remove_var("IPHONE_LINK_WIFI_STATE_PATH");
+        std::env::remove_var("IPHONE_LINK_PAIRING_DIR");
+        let _ = fs::remove_dir_all(&tmp_root);
+        assert_eq!(out["found"], false);
+        assert!(out["message_en"].as_str().unwrap().contains("via USB once"), "{out}");
+    }
+
+    #[test]
     fn test_wifi_state_json_and_remote_plist_persistence_and_unicast_packet() {
         let _guard = MOCK_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         let tmp_root = std::env::temp_dir().join("iphone_link_tahap227_wifi_state_test");
@@ -2701,6 +2739,13 @@ mod tests {
         let paths = save_remote_record("00008150-WIFIPAIR", &irk, b"privkey", b"pubkey").unwrap();
         assert_eq!(paths.len(), 1);
         assert!(paths[0].is_file());
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            let mode = |p: &std::path::Path| fs::metadata(p).unwrap().permissions().mode() & 0o777;
+            assert_eq!(mode(&paths[0]), 0o600, "pairing record holds a private key");
+            assert_eq!(mode(&pairing_dir), 0o700);
+        }
         let loaded = all_records();
         assert_eq!(loaded.len(), 1);
         assert_eq!(loaded[0].udid, "00008150-WIFIPAIR");
@@ -2747,6 +2792,7 @@ mod tests {
     }
 
     #[test]
+    #[ignore = "mock device speaks plaintext lockdown; the official idevice requires TLS sessions (needs a TLS-capable mock)"]
     fn test_prepare_wifi_over_usb_and_unicast_dns_sd_responder() {
         let _guard = MOCK_ENV_LOCK.lock().unwrap_or_else(|e| e.into_inner());
 
@@ -2795,10 +2841,10 @@ mod tests {
             let len = u32::from_le_bytes([hdr[0], hdr[1], hdr[2], hdr[3]]) as usize;
             let mut body = vec![0u8; len - 16];
             s.read_exact(&mut body).unwrap();
-            plist::from_bytes(&body).unwrap().into_dictionary().unwrap()
+            crate::plist_ext::from_bytes(&body).unwrap().into_dictionary().unwrap()
         }
         fn write_mux(s: &mut TcpStream, d: plist::Dictionary) {
-            let b = plist::to_bytes_xml(&plist::Value::Dictionary(d)).unwrap();
+            let b = crate::plist_ext::to_bytes_xml(&plist::Value::Dictionary(d)).unwrap();
             let total = (16 + b.len()) as u32;
             let mut hdr = [0u8; 16];
             hdr[0..4].copy_from_slice(&total.to_le_bytes());
@@ -2815,10 +2861,10 @@ mod tests {
             let len = u32::from_be_bytes(lb) as usize;
             let mut b = vec![0u8; len];
             s.read_exact(&mut b).ok()?;
-            plist::from_bytes(&b).ok()?.into_dictionary()
+            crate::plist_ext::from_bytes(&b).ok()?.into_dictionary()
         }
         fn write_lp(s: &mut TcpStream, d: plist::Dictionary) {
-            let b = plist::to_bytes_xml(&plist::Value::Dictionary(d)).unwrap();
+            let b = crate::plist_ext::to_bytes_xml(&plist::Value::Dictionary(d)).unwrap();
             s.write_all(&(b.len() as u32).to_be_bytes()).unwrap();
             s.write_all(&b).unwrap();
             s.flush().unwrap();
@@ -2854,7 +2900,7 @@ mod tests {
                                     let mut pair = plist::Dictionary::new();
                                     pair.insert("HostID".into(), plist::Value::String("H1".into()));
                                     let mut resp = plist::Dictionary::new();
-                                    resp.insert("PairRecordData".into(), plist::Value::Data(plist::to_bytes_xml(&plist::Value::Dictionary(pair)).unwrap()));
+                                    resp.insert("PairRecordData".into(), plist::Value::Data(crate::plist_ext::to_bytes_xml(&plist::Value::Dictionary(pair)).unwrap()));
                                     write_mux(&mut s, resp);
                                 }
                                 "Connect" => {

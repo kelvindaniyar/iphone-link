@@ -11,8 +11,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Canonical public GitHub repository URL (single source of truth for runtime API derivation).
 pub const PUBLIC_GITHUB_REPO_URL: &str = "https://github.com/kelvindaniyar/iphone-link";
 
-/// Current desktop application semantic version synchronized with iPhone Link v5.0.2.
-pub const CURRENT_VERSION: &str = "5.0.2";
+/// Current desktop application semantic version synchronized with iPhone Link v5.1.0.
+pub const CURRENT_VERSION: &str = "5.1.0";
 
 /// Derives the GitHub Releases REST API URL at runtime from `PUBLIC_GITHUB_REPO_URL`.
 pub fn github_releases_api_url() -> String {
@@ -517,7 +517,7 @@ mod updater_winhttp {
     const WINHTTP_QUERY_STATUS_CODE: u32 = 19;
     const WINHTTP_QUERY_FLAG_NUMBER: u32 = 0x2000_0000;
 
-    #[link(name = "winhttp")]
+    #[cfg_attr(windows, link(name = "winhttp"))]
     extern "system" {
         fn WinHttpOpen(
             psz_agent_w: *const u16,
@@ -846,6 +846,10 @@ pub fn parse_github_releases_json(raw_json: &str, channel: &str) -> Result<Updat
                 continue;
             }
             let nl = name.to_ascii_lowercase();
+            // Linux packages share the release; never offer them to a Windows client.
+            if nl.ends_with(".deb") || nl.ends_with(".appimage") || nl.ends_with(".rpm") {
+                continue;
+            }
             if first_asset_url.is_empty() {
                 first_asset_url = dl.to_string();
             }
@@ -972,16 +976,16 @@ mod tests {
 
     #[test]
     fn test_semver_version_comparison_v4() {
-        assert!(!is_newer_version("5.0.2", "2.0.0"));
-        assert!(!is_newer_version("5.0.2", "3.0.0"));
-        assert!(!is_newer_version("5.0.2", "v4.0.0"));
-        assert!(!is_newer_version("5.0.2", "5.0.0"));
-        assert!(!is_newer_version("5.0.2", "5.0.1"));
-        assert!(!is_newer_version("5.0.2", "5.0.2"));
-        assert!(!is_newer_version("5.0.2", "v5.0.2"));
-        assert!(!is_newer_version("5.0.2", "5.0.2-beta.1"));
-        assert!(is_newer_version("5.0.2", "5.0.3"));
-        assert!(is_newer_version("5.0.2", "v5.1.0-beta.1"));
+        assert!(!is_newer_version("5.1.0", "2.0.0"));
+        assert!(!is_newer_version("5.1.0", "3.0.0"));
+        assert!(!is_newer_version("5.1.0", "v4.0.0"));
+        assert!(!is_newer_version("5.1.0", "5.0.0"));
+        assert!(!is_newer_version("5.1.0", "5.0.1"));
+        assert!(!is_newer_version("5.1.0", "5.1.0"));
+        assert!(!is_newer_version("5.1.0", "v5.1.0"));
+        assert!(!is_newer_version("5.1.0", "5.1.0-beta.1"));
+        assert!(is_newer_version("5.1.0", "5.1.1"));
+        assert!(is_newer_version("5.1.0", "v5.2.0-beta.1"));
         assert!(is_newer_version("5.1.0-beta.1", "5.1.0-beta.2"));
         assert!(is_newer_version("5.1.0-beta.2", "5.1.0"));
     }
@@ -992,22 +996,39 @@ mod tests {
         let stale_payload = r#"{"ok":true,"status":"update_available","latestVersion":"4.0.0","updateAvailable":true,"channel":"stable"}"#;
         cache.apply_worker_payload(stale_payload, "stable");
         assert!(!cache.update_available);
-        assert_eq!(cache.current_version, "5.0.2");
-        assert_eq!(cache.latest_version, "5.0.2");
+        assert_eq!(cache.current_version, "5.1.0");
+        assert_eq!(cache.latest_version, "5.1.0");
         assert_eq!(cache.status, "up_to_date");
 
-        let newer_payload = r#"{"ok":true,"status":"update_available","latestVersion":"5.0.3","updateAvailable":true,"downloadUrl":"https://example.com/v5.0.3.zip","channel":"stable"}"#;
+        let newer_payload = r#"{"ok":true,"status":"update_available","latestVersion":"5.1.1","updateAvailable":true,"downloadUrl":"https://example.com/v5.1.1.zip","channel":"stable"}"#;
         cache.apply_worker_payload(newer_payload, "stable");
         assert!(cache.update_available);
-        assert_eq!(cache.latest_version, "5.0.3");
+        assert_eq!(cache.latest_version, "5.1.1");
         assert_eq!(cache.status, "update_available");
     }
 
     #[test]
+    fn github_release_parser_never_offers_linux_packages_to_windows() {
+        let json = r#"[{"tag_name":"v9.0.0","draft":false,"prerelease":false,"html_url":"https://github.com/o/r/releases/tag/v9.0.0","assets":[
+            {"name":"iphone-link_9.0.0_amd64.deb","browser_download_url":"https://github.com/o/r/releases/download/v9.0.0/a.deb"},
+            {"name":"iPhone-Link-x86_64.AppImage","browser_download_url":"https://github.com/o/r/releases/download/v9.0.0/a.AppImage"}]}]"#;
+        let cache = parse_github_releases_json(json, "stable").unwrap();
+        assert!(cache.update_available);
+        assert_eq!(cache.download_url, "https://github.com/o/r/releases/tag/v9.0.0");
+
+        let with_win = json.replace(
+            r#"{"name":"iphone-link_9.0.0_amd64.deb""#,
+            r#"{"name":"iPhone-Link-Win64-Native-Rust-v9.0.0.zip","browser_download_url":"https://github.com/o/r/releases/download/v9.0.0/w.zip"},{"name":"iphone-link_9.0.0_amd64.deb""#,
+        );
+        let cache = parse_github_releases_json(&with_win, "stable").unwrap();
+        assert_eq!(cache.download_url, "https://github.com/o/r/releases/download/v9.0.0/w.zip");
+    }
+
+    #[test]
     fn test_semver_parsing_and_comparison() {
-        let v5 = Semver::parse("v5.0.2").unwrap();
+        let v5 = Semver::parse("v5.1.0").unwrap();
         let v4 = Semver::parse("v4.0.0").unwrap();
-        let v5_beta = Semver::parse("v5.0.2-beta.1").unwrap();
+        let v5_beta = Semver::parse("v5.1.0-beta.1").unwrap();
 
         assert!(v5.is_newer_than(&v4));
         assert!(v5.is_newer_than(&v5_beta));
@@ -1043,6 +1064,8 @@ mod tests {
     }
 
     #[test]
+
+    #[cfg_attr(not(windows), ignore = "updater uses WinHTTP; Linux updater is a later phase")]
     fn test_tahap285_updater_github_loopback_v5_and_v4_contract_parity() {
         use std::io::{Read, Write};
         use std::net::TcpListener;
@@ -1102,7 +1125,7 @@ mod tests {
         assert_eq!(reqs.len(), 2);
         for req in reqs.iter() {
             let low = req.to_ascii_lowercase();
-            assert!(low.contains("user-agent: iphone-link/5.0.2"), "missing User-Agent header: {req}");
+            assert!(low.contains("user-agent: iphone-link/5.1.0"), "missing User-Agent header: {req}");
             assert!(low.contains("accept: application/vnd.github+json"), "missing GitHub Accept header: {req}");
         }
 

@@ -1,6 +1,10 @@
 //! Video pipeline for iPhone Link: Direct3D 11 hardware context, Media Foundation decoder,
 //! auto-rotation, edge cropping, and Liquid Glass shaders.
 
+// Win32 symbols referenced by Windows-only paths resolve to failing stubs off Windows.
+#[cfg(not(windows))]
+extern crate iphone_link_win32_stubs;
+
 pub mod autorotate;
 pub mod d3d11_context;
 pub mod decoder;

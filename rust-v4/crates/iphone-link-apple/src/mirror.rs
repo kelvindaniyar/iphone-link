@@ -3,12 +3,14 @@
 //! Latest-Frame-Wins `SubscriberQueue` (`24` frames), Clean Stop & Stealth Dim Auto-Restore,
 //! AAC-ELD -> `zlaac.dll` -> `JitterBuffer` -> WASAPI Audio Routing, and 32-Scenario Smart Auto-Rotate Controller.
 
+#[allow(unused_imports)]
+use idevice::{IdeviceService as _, RsdService as _};
 use std::collections::{HashMap, VecDeque};
 use std::sync::atomic::{AtomicBool, AtomicU32, AtomicU64, AtomicUsize, Ordering};
 use std::sync::{Arc, Condvar, Mutex, OnceLock};
 use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
-use idevice::core_device::{
+use crate::media_rtp::{
     build_keyframe_request, build_rtcp_receiver_report_sdes, build_screen_audio_offer,
     build_screen_video_offer, build_start_audio_parameters, build_start_video_parameters, is_rtcp,
     CallInfoBlob, DisplayServiceClient, FrameTrim, HevcDepacketizer, ReportBlock, RtpPacket,
@@ -35,6 +37,7 @@ use iphone_link_video::video_hwnd::{
 
 use crate::hid;
 use crate::link::Link;
+use idevice::tcp::handle::UdpSocketHandle;
 
 /// Controller capability mask expected by CoreDevice DisplayService.
 pub const CLIENT_SUPPORTED_FEATURES: u64 = 140;
@@ -321,7 +324,7 @@ pub fn base64_encode(input: &[u8]) -> String {
 /// Encodes an Annex-B access unit into `mirror.js` WebCodecs `hvcC` stream framing:
 /// `[4-byte BE len = 1 + nals.len()][1-byte type: 0=key, 1=delta, 2=reset][4-byte BE nal_len + nal...]`.
 pub fn encode_hvcc_live_chunk(annex_b_au: &[u8], frame_type: u8) -> Option<Vec<u8>> {
-    let nalus = idevice::core_device::split_annexb_nalus(annex_b_au);
+    let nalus = crate::media_rtp::split_annexb_nalus(annex_b_au);
     if nalus.is_empty() {
         return None;
     }
@@ -433,7 +436,7 @@ pub async fn stream(
     let host = link.adapter.host_ip().to_string();
     let peer = link.adapter.peer_ip().to_string();
     let call_info = CallInfoBlob::default();
-    let session = new_uuid_upper();
+    let session = uuid::Uuid::parse_str(&new_uuid_upper()).map_err(|e| format!("session uuid: {e}"))?;
 
     let audio_offer = build_screen_audio_offer(&new_uuid_upper(), &call_info)
         .map_err(|e| format!("audio offer: {e:?}"))?;
@@ -445,7 +448,7 @@ pub async fn stream(
             50000,
             audio_offer,
             CLIENT_SUPPORTED_FEATURES,
-            &session,
+            session,
         ))
         .await
     {
@@ -479,7 +482,7 @@ pub async fn stream(
             video_offer,
             CLIENT_SUPPORTED_FEATURES,
             1,
-            &session,
+            session,
         ))
         .await
         .map_err(|e| match device_error(&format!("{e:?}")) {
@@ -501,62 +504,33 @@ pub async fn stream(
     let stop_flag = Arc::new(AtomicBool::new(false));
     let (tx, rx) = std::sync::mpsc::channel::<MediaEvent>();
 
-    let v_sock = video_udp.try_clone_std().map_err(udp)?;
-    let _ = v_sock.set_nonblocking(false);
-    let _ = v_sock.set_read_timeout(Some(Duration::from_millis(200)));
-    let v_stop = stop_flag.clone();
-    let v_tx = tx.clone();
-    let v_thread = std::thread::Builder::new()
-        .name("mirror-video-rtp".into())
-        .spawn(move || {
-            let mut buf = vec![0u8; 65536];
-            while !v_stop.load(Ordering::Relaxed) {
-                match v_sock.recv(&mut buf) {
-                    Ok(n) if n > 0 => {
-                        let _ = v_tx.send(MediaEvent::Video(buf[..n].to_vec()));
+    // The tunnel's UDP sockets live on the userspace stack: pump datagrams into the loop channel.
+    let video_udp = Arc::new(video_udp);
+    let audio_udp = Arc::new(audio_udp);
+    let spawn_udp_pump = |sock: Arc<UdpSocketHandle>, tx: std::sync::mpsc::Sender<MediaEvent>, video: bool| {
+        let stop = stop_flag.clone();
+        tokio::spawn(async move {
+            while !stop.load(Ordering::Relaxed) {
+                match tokio::time::timeout(Duration::from_millis(200), sock.recv()).await {
+                    Err(_) => continue,
+                    Ok(Ok(dg)) => {
+                        let ev = if video { MediaEvent::Video(dg.data) } else { MediaEvent::Audio(dg.data) };
+                        if tx.send(ev).is_err() {
+                            break;
+                        }
                     }
-                    Err(e)
-                        if e.kind() == std::io::ErrorKind::WouldBlock
-                            || e.kind() == std::io::ErrorKind::TimedOut =>
-                    {
-                        continue;
-                    }
-                    Err(e) => {
-                        let _ = v_tx.send(MediaEvent::VideoErr(format!("video: {e:?}")));
+                    Ok(Err(e)) => {
+                        if video {
+                            let _ = tx.send(MediaEvent::VideoErr(format!("video: {e:?}")));
+                        }
                         break;
                     }
-                    _ => {}
                 }
             }
         })
-        .map_err(|e| format!("video thread: {e}"))?;
-
-    let a_sock = audio_udp.try_clone_std().map_err(udp)?;
-    let _ = a_sock.set_nonblocking(false);
-    let _ = a_sock.set_read_timeout(Some(Duration::from_millis(200)));
-    let a_stop = stop_flag.clone();
-    let a_tx = tx;
-    let a_thread = std::thread::Builder::new()
-        .name("mirror-audio-rtp".into())
-        .spawn(move || {
-            let mut buf = vec![0u8; 16384];
-            while !a_stop.load(Ordering::Relaxed) {
-                match a_sock.recv(&mut buf) {
-                    Ok(n) if n > 0 => {
-                        let _ = a_tx.send(MediaEvent::Audio(buf[..n].to_vec()));
-                    }
-                    Err(e)
-                        if e.kind() == std::io::ErrorKind::WouldBlock
-                            || e.kind() == std::io::ErrorKind::TimedOut =>
-                    {
-                        continue;
-                    }
-                    Err(_) => break,
-                    _ => {}
-                }
-            }
-        })
-        .map_err(|e| format!("audio thread: {e}"))?;
+    };
+    let v_task = spawn_udp_pump(video_udp.clone(), tx.clone(), true);
+    let a_task = spawn_udp_pump(audio_udp.clone(), tx, false);
 
     let mut depack = HevcDepacketizer::new();
     let mut au = Vec::new();
@@ -648,7 +622,7 @@ pub async fn stream(
                 };
                 fir_seq = fir_seq.wrapping_add(1);
                 let req = build_keyframe_request(r.ours, "iphonelink", media, &[block], fir_seq);
-                let _ = video_udp.send_to(r.port, &req).await;
+                let _ = video_udp.send_to(r.port, req).await;
             }
         }
 
@@ -659,14 +633,14 @@ pub async fn stream(
             }
             if let Some(r) = audio_rtcp {
                 let rr = build_rtcp_receiver_report_sdes(r.ours, r.theirs, audio_seq, "iphonelink");
-                let _ = audio_udp.send_to(r.port, &rr).await;
+                let _ = audio_udp.send_to(r.port, rr).await;
             }
         }
     };
 
     stop_flag.store(true, Ordering::Relaxed);
-    let _ = v_thread.join();
-    let _ = a_thread.join();
+    v_task.abort();
+    a_task.abort();
     let _ = tokio::time::timeout(Duration::from_secs(3), client.stop_media_stream()).await;
     result
 }
@@ -4244,7 +4218,7 @@ mod tests {
 
     #[test]
     fn test_rtcp_pli_fir_and_receiver_report_sdes_packets() {
-        let pli_fir = idevice::core_device::build_rtcp_pli_fir(0x11223344, 0xAABBCCDD, 5);
+        let pli_fir = crate::media_rtp::build_rtcp_pli_fir(0x11223344, 0xAABBCCDD, 5);
         assert_eq!(pli_fir.len(), 32);
         assert!(is_rtcp(&pli_fir));
         assert_eq!(pli_fir[0], 0x81); // PLI FMT=1
@@ -4264,7 +4238,7 @@ mod tests {
         assert!(!is_rtcp(&raw_rtp));
         let parsed = RtpPacket::parse(&raw_rtp).unwrap();
         assert_eq!(parsed.ssrc, 0xAABBCCDD);
-        assert_eq!(parsed.sequence(), 123);
+        assert_eq!(parsed.sequence_number, 123);
         assert!(parsed.marker);
         assert_eq!(parsed.payload, &[0x40, 0x01, 0x02]);
     }
@@ -4409,6 +4383,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "D3D11 / Media Foundation, Windows-only")]
     fn test_tahap233_mirror_gpu_video_pipeline_and_pli_recovery() {
         let _hid_guard = HID_TEST_SERIAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
         global_reset_mirror_runtime_for_test();

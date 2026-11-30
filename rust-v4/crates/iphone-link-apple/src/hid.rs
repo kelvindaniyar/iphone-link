@@ -10,6 +10,8 @@
 //! - Safe >=50s Idle Keep-Awake Micro-Pulse (`[0xE0]`)
 //! - Live Async `HidSession` over `UniversalHidServiceClient` & `IndigoHidClient`
 
+#[allow(unused_imports)]
+use idevice::{IdeviceService as _, RsdService as _};
 use std::collections::VecDeque;
 use std::fs;
 use std::path::{Path, PathBuf};
@@ -19,7 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use idevice::{
     core_device::{
-        IndigoHidClient, KeyboardUsage, MainKeyboardService, TouchscreenContact,
+        ButtonState, IndigoHidClient, KeyboardUsage, MainKeyboardService, TouchscreenContact,
         UniversalHidServiceClient, TOUCHSCREEN_STATE_CONTACT, TOUCHSCREEN_STATE_RELEASE,
     },
     rsd::RsdHandshake,
@@ -934,17 +936,17 @@ impl StealthDimResult {
         obj.insert("stealthDimActive".into(), Value::Bool(self.stealth));
         obj.insert("level".into(), Value::String(self.level.clone()));
         obj.insert("skipped".into(), Value::Bool(self.skipped));
-        obj.insert("steps".into(), Value::Number(Number::PosInt(self.steps as u64)));
+        obj.insert("steps".into(), Value::Number(Number::from(self.steps as u64)));
         obj.insert(
             "usagePage".into(),
-            Value::Number(Number::PosInt(u64::from(HID_USAGE_PAGE_CONSUMER))),
+            Value::Number(Number::from(u64::from(HID_USAGE_PAGE_CONSUMER))),
         );
         let usage = if self.level == "min" {
             HID_USAGE_BRIGHTNESS_DOWN
         } else {
             HID_USAGE_BRIGHTNESS_UP
         };
-        obj.insert("usage".into(), Value::Number(Number::PosInt(u64::from(usage))));
+        obj.insert("usage".into(), Value::Number(Number::from(u64::from(usage))));
         serde_json::to_string(&Value::Object(obj)).unwrap_or_else(|_| "{}".to_string())
     }
 }
@@ -1084,12 +1086,12 @@ impl LockScreenResult {
         obj.insert("stealthRestored".into(), Value::Bool(self.stealth_restored));
         obj.insert(
             "restoreSteps".into(),
-            Value::Number(Number::PosInt(self.restore_steps as u64)),
+            Value::Number(Number::from(self.restore_steps as u64)),
         );
-        obj.insert("holdMs".into(), Value::Number(Number::PosInt(self.duration_ms)));
+        obj.insert("holdMs".into(), Value::Number(Number::from(self.duration_ms)));
         obj.insert(
             "eventsCount".into(),
-            Value::Number(Number::PosInt(self.button_events.len() as u64)),
+            Value::Number(Number::from(self.button_events.len() as u64)),
         );
         serde_json::to_string(&Value::Object(obj)).unwrap_or_else(|_| "{}".to_string())
     }
@@ -1194,17 +1196,17 @@ pub fn lock_trace_json() -> String {
         .unwrap_or_default();
     let entry_to_val = |e: &LockTraceEntry| -> Value {
         let mut o = Map::new();
-        o.insert("seq".into(), Value::Number(Number::PosInt(e.seq)));
-        o.insert("tsMs".into(), Value::Number(Number::PosInt(e.ts_ms)));
+        o.insert("seq".into(), Value::Number(Number::from(e.seq)));
+        o.insert("tsMs".into(), Value::Number(Number::from(e.ts_ms)));
         o.insert("channel".into(), Value::String(e.channel.clone()));
-        o.insert("holdMs".into(), Value::Number(Number::PosInt(e.hold_ms)));
+        o.insert("holdMs".into(), Value::Number(Number::from(e.hold_ms)));
         o.insert(
             "usagePage".into(),
-            Value::Number(Number::PosInt(u64::from(e.usage_page))),
+            Value::Number(Number::from(u64::from(e.usage_page))),
         );
         o.insert(
             "usageCode".into(),
-            Value::Number(Number::PosInt(u64::from(e.usage_code))),
+            Value::Number(Number::from(u64::from(e.usage_code))),
         );
         o.insert(
             "stealthWasActive".into(),
@@ -1213,7 +1215,7 @@ pub fn lock_trace_json() -> String {
         o.insert("stealthRestored".into(), Value::Bool(e.stealth_restored));
         o.insert("dispatched".into(), Value::Bool(e.dispatched));
         o.insert("ok".into(), Value::Bool(e.ok));
-        o.insert("elapsedMs".into(), Value::Number(Number::PosInt(e.elapsed_ms)));
+        o.insert("elapsedMs".into(), Value::Number(Number::from(e.elapsed_ms)));
         o.insert(
             "protocolSteps".into(),
             Value::Array(
@@ -1231,19 +1233,19 @@ pub fn lock_trace_json() -> String {
     root.insert("ok".into(), Value::Bool(true));
     root.insert(
         "lockHoldDurationMs".into(),
-        Value::Number(Number::PosInt(LOCK_HOLD_DURATION_MS)),
+        Value::Number(Number::from(LOCK_HOLD_DURATION_MS)),
     );
     root.insert(
         "lockClampMinMs".into(),
-        Value::Number(Number::PosInt(480)),
+        Value::Number(Number::from(480)),
     );
     root.insert(
         "lockClampMaxMs".into(),
-        Value::Number(Number::PosInt(520)),
+        Value::Number(Number::from(520)),
     );
     root.insert(
         "count".into(),
-        Value::Number(Number::PosInt(entries.len() as u64)),
+        Value::Number(Number::from(entries.len() as u64)),
     );
     root.insert(
         "latest".into(),
@@ -1423,11 +1425,11 @@ impl WakeUnlockResult {
         obj.insert("dispatched".into(), Value::Bool(self.dispatched));
         obj.insert(
             "swipeSteps".into(),
-            Value::Number(Number::PosInt(self.swipe_steps.len() as u64)),
+            Value::Number(Number::from(self.swipe_steps.len() as u64)),
         );
         obj.insert(
             "pinSteps".into(),
-            Value::Number(Number::PosInt(self.pin_steps.len() as u64)),
+            Value::Number(Number::from(self.pin_steps.len() as u64)),
         );
         serde_json::to_string(&Value::Object(obj)).unwrap_or_else(|_| "{}".to_string())
     }
@@ -1592,7 +1594,7 @@ struct CryptDataBlob {
 const CRYPTPROTECT_UI_FORBIDDEN: u32 = 0x1;
 
 #[cfg(windows)]
-#[link(name = "crypt32")]
+#[cfg_attr(windows, link(name = "crypt32"))]
 extern "system" {
     fn CryptProtectData(
         p_data_in: *const CryptDataBlob,
@@ -1616,7 +1618,7 @@ extern "system" {
 }
 
 #[cfg(windows)]
-#[link(name = "kernel32")]
+#[cfg_attr(windows, link(name = "kernel32"))]
 extern "system" {
     fn LocalFree(hmem: *mut core::ffi::c_void) -> *mut core::ffi::c_void;
 }
@@ -1705,7 +1707,7 @@ pub fn dpapi_encrypt_pin_b64(pin: &str) -> Result<String, String> {
         return Ok(String::new());
     }
     let encrypted = dpapi_encrypt(trimmed.as_bytes())?;
-    Ok(plist::base64_encode(&encrypted))
+    Ok(crate::plist_ext::base64_encode(&encrypted))
 }
 
 pub fn dpapi_decrypt_pin_b64(b64: &str) -> Result<String, String> {
@@ -1713,7 +1715,7 @@ pub fn dpapi_decrypt_pin_b64(b64: &str) -> Result<String, String> {
     if trimmed.is_empty() {
         return Ok(String::new());
     }
-    let raw = plist::base64_decode(trimmed)
+    let raw = crate::plist_ext::base64_decode(trimmed)
         .map_err(|e| format!("invalid base64 DPAPI payload: {e}"))?;
     let decrypted = dpapi_decrypt(&raw)?;
     String::from_utf8(decrypted).map_err(|e| format!("decrypted PIN is not valid UTF-8: {e}"))
@@ -1800,7 +1802,7 @@ fn persist_typed_buffer_if_configured(state: &TypedBufferState) {
         "last_active".into(),
         Value::String(state.last_active_line.clone()),
     );
-    obj.insert("timestamp".into(), Value::Number(Number::Float(state.last_timestamp)));
+    obj.insert("timestamp".into(), Value::from(state.last_timestamp));
     let arr = state
         .lines
         .iter()
@@ -2132,10 +2134,16 @@ impl HidSession {
             .ok_or_else(|| format!("unknown button {name}"))?;
         let (page, code) = btn.usage();
         let indigo = self.ensure_indigo().await?;
+        let (page, code) = (u64::from(page), u64::from(code));
         indigo
-            .press_button(u64::from(page), u64::from(code), Duration::from_millis(hold))
+            .send_button(page, code, ButtonState::Down)
             .await
-            .map_err(|e| format!("button: {e}"))
+            .map_err(|e| format!("button down: {e}"))?;
+        tokio::time::sleep(Duration::from_millis(hold)).await;
+        indigo
+            .send_button(page, code, ButtonState::Up)
+            .await
+            .map_err(|e| format!("button up: {e}"))
     }
 
     async fn tap_steps(&mut self, steps: &[KeyStep]) -> Result<(), String> {
@@ -2562,7 +2570,7 @@ pub fn dispatch_airplay_touch_payload_json(
         (contact, dx as u16, dy as u16, is_tap)
     };
 
-    let Ok(val) = serde_json::from_str(body) else {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else {
         return (false, 32768, 32768, false, 0);
     };
     if let Some(arr) = val.get("events").and_then(|v| v.as_array()) {
@@ -2608,7 +2616,7 @@ pub fn dispatch_airplay_touch_payload_json(
 /// Parses `/mirror/touch` (`/touch`) JSON body (`{events:[...]}` or single `{type,x,y}` / `{nx,ny}`),
 /// dispatches to live physical HID if active, and returns `(ok, last_x, last_y, was_sent, events_count)`.
 pub fn dispatch_touch_payload_json(body: &str, rotation_deg: u32) -> (bool, u16, u16, bool, usize) {
-    let Ok(val) = serde_json::from_str(body) else {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else {
         return (false, 32768, 32768, false, 0);
     };
     if let Some(arr) = val.get("events").and_then(|v| v.as_array()) {
@@ -2653,7 +2661,7 @@ pub fn dispatch_touch_payload_json(body: &str, rotation_deg: u32) -> (bool, u16,
 
 /// Converts a wheel/scroll JSON payload (`{dy, dx, x, y}`) into a smooth multi-step swipe on physical HID.
 pub fn dispatch_scroll_payload_json(body: &str) -> (bool, bool, usize) {
-    let Ok(val) = serde_json::from_str(body) else {
+    let Ok(val) = serde_json::from_str::<serde_json::Value>(body) else {
         return (false, false, 0);
     };
     let dy = val
@@ -2688,7 +2696,7 @@ pub fn dispatch_scroll_payload_json(body: &str) -> (bool, bool, usize) {
 
 /// Parses `{"usages": [4, ...]}` integer HID usage array cleanly.
 pub fn parse_u8_usages_from_json(body: &str) -> Option<Vec<u8>> {
-    let val = serde_json::from_str(body).ok()?;
+    let val = serde_json::from_str::<serde_json::Value>(body).ok()?;
     let arr = val.get("usages")?.as_array()?;
     let mut out = Vec::with_capacity(arr.len());
     for item in arr {
@@ -2956,6 +2964,9 @@ mod tests {
         reset_hid_runtime_state();
     }
 
+    // Disabled: drives the removed vendored stack (OS-loopback tunnel bridge, `remote_xpc`,
+    // TSS URL override). Needs a rewrite against a fake device on the jktcp userspace stack.
+    #[cfg(any())]
     #[test]
     fn test_live_hid_session_over_mock_rsd_socket() {
         let uni_listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -3027,6 +3038,7 @@ mod tests {
         );
         let rsd = RsdHandshake {
             services,
+            properties: std::collections::HashMap::new(),
             protocol_version: 2,
             uuid: "TEST-RSD-HID".to_string(),
         };

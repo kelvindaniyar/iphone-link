@@ -29,6 +29,8 @@ wifi_state.json
 LAPORAN_PENGEMBANGAN/
 LAPORAN_*.md
 packaging/
+# Linux packaging scripts are source, not output.
+!rust-v4/packaging/
 *.egg-info/
 
 

@@ -77,7 +77,7 @@ pub const POLLNVAL: i16 = 0x0004;
 pub(crate) fn wait_tcp_readable(stream: &std::net::TcpStream, timeout_ms: u64) -> bool {
     use std::os::windows::io::AsRawSocket;
 
-    #[link(name = "ws2_32")]
+    #[cfg_attr(windows, link(name = "ws2_32"))]
     extern "system" {
         fn WSAPoll(fdarray: *mut WsaPollFd, fds: u32, timeout: i32) -> i32;
     }
@@ -102,7 +102,7 @@ pub(crate) fn wait_tcp_readable(_stream: &std::net::TcpStream, timeout_ms: u64) 
 pub(crate) fn wait_udp_readable(sock: &std::net::UdpSocket, timeout_ms: u64) -> bool {
     use std::os::windows::io::AsRawSocket;
 
-    #[link(name = "ws2_32")]
+    #[cfg_attr(windows, link(name = "ws2_32"))]
     extern "system" {
         fn WSAPoll(fdarray: *mut WsaPollFd, fds: u32, timeout: i32) -> i32;
     }
@@ -133,7 +133,7 @@ pub(crate) fn wait_two_udps_readable(
 ) -> bool {
     use std::os::windows::io::AsRawSocket;
 
-    #[link(name = "ws2_32")]
+    #[cfg_attr(windows, link(name = "ws2_32"))]
     extern "system" {
         fn WSAPoll(fdarray: *mut WsaPollFd, fds: u32, timeout: i32) -> i32;
     }
@@ -176,7 +176,7 @@ pub(crate) fn disable_udp_connreset(sock: &std::net::UdpSocket) -> bool {
 
     const SIO_UDP_CONNRESET: u32 = 0x9800_000C;
 
-    #[link(name = "ws2_32")]
+    #[cfg_attr(windows, link(name = "ws2_32"))]
     extern "system" {
         fn WSAIoctl(
             s: usize,
@@ -1299,6 +1299,7 @@ mod tests {
     /// real RTSP + Pair-Verify + FairPlay v3 (`playfair.dll`) + `Aes128Ctr` H.264 stream over TCP,
     /// strips SEI, advances Honest Gate to `running`, and publishes `avc1.*` with `trim == 0`.
     #[test]
+    #[cfg_attr(not(windows), ignore = "needs playfair.dll (FairPlay), which is Windows-only")]
     fn test_tahap252_m1_ios16_and_17_3_no_coredevice_routes_to_airplay_standalone() {
         assert_eq!(
             resolve_ios_mirror_route("16.7.10"),
@@ -1334,7 +1335,7 @@ mod tests {
         let (code, info_bp) = send_rtsp(&mut rtsp, "GET", "/info", 1, None, &[]);
         assert_eq!(code, 200);
         assert!(info_bp.starts_with(b"bplist00"));
-        let info_val = plist::from_bytes(&info_bp).expect("decode /info bplist00");
+        let info_val = crate::plist_ext::from_bytes(&info_bp).expect("decode /info bplist00");
         let info_dict = info_val.as_dictionary().expect("/info dictionary");
         assert_eq!(info_dict.get("hevc").and_then(|v| v.as_boolean()), Some(false));
         assert_eq!(info_dict.get("name").and_then(|v| v.as_string()), Some("iPhone Link"));
@@ -1405,7 +1406,7 @@ mod tests {
         let mut s1 = Dictionary::new();
         s1.insert("ekey".into(), Value::Data(ekey));
         s1.insert("eiv".into(), Value::Data(vec![0x77u8; 16]));
-        let s1_bp = plist::to_bytes_bplist00(&Value::Dictionary(s1)).unwrap();
+        let s1_bp = crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(s1)).unwrap();
         let (code, s1_resp) = send_rtsp(
             &mut rtsp,
             "SETUP",
@@ -1415,7 +1416,7 @@ mod tests {
             &s1_bp,
         );
         assert_eq!(code, 200);
-        let s1_val = plist::from_bytes(&s1_resp).expect("decode SETUP1 resp");
+        let s1_val = crate::plist_ext::from_bytes(&s1_resp).expect("decode SETUP1 resp");
         let timing_port = s1_val
             .as_dictionary()
             .and_then(|d| d.get("timingPort"))
@@ -1430,7 +1431,7 @@ mod tests {
         st_desc.insert("streamConnectionID".into(), Value::from(stream_conn_id));
         let mut s2 = Dictionary::new();
         s2.insert("streams".into(), Value::Array(vec![Value::Dictionary(st_desc)]));
-        let s2_bp = plist::to_bytes_bplist00(&Value::Dictionary(s2)).unwrap();
+        let s2_bp = crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(s2)).unwrap();
         let (code, s2_resp) = send_rtsp(
             &mut rtsp,
             "SETUP",
@@ -1440,7 +1441,7 @@ mod tests {
             &s2_bp,
         );
         assert_eq!(code, 200);
-        let s2_val = plist::from_bytes(&s2_resp).expect("decode SETUP2 resp");
+        let s2_val = crate::plist_ext::from_bytes(&s2_resp).expect("decode SETUP2 resp");
         let data_port = s2_val
             .as_dictionary()
             .and_then(|d| d.get("streams"))
@@ -1537,6 +1538,7 @@ mod tests {
     /// fail-soft picture-only guarantee, inverse touch `device_point` across 0°/90°/180°/270°,
     /// and rapid Stop -> Restart #2 on the exact same port with zero `AddrInUse`.
     #[test]
+    #[cfg_attr(not(windows), ignore = "needs playfair.dll (FairPlay), which is Windows-only")]
     fn test_tahap252_m2_ios17_4_to_26_hybrid_gate_only_zero_video_rtp_and_device_point() {
         // 1. ProductVersion router tier verification (Tahap 293 Opsi 2: iOS < 27 -> AirPlayStandalone)
         assert_eq!(
@@ -1649,6 +1651,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "needs playfair.dll (FairPlay), which is Windows-only")]
     fn test_tahap253_airplay_late_joiner_receives_init_idr_plus_all_trailing_deltas_without_pli() {
         let _ = crate::mirror::start_airplay_mirror_session(
             Some("00000000-TEST-DEV-A"),
@@ -1697,6 +1700,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "needs playfair.dll (FairPlay), which is Windows-only")]
     fn test_tahap253_airplay_30_consecutive_encrypted_frames_zero_decrypt_failure_and_avcc_normalize() {
         let _ = crate::mirror::start_airplay_mirror_session(
             Some("00000000-TEST-DEV-A"),
@@ -1736,7 +1740,7 @@ mod tests {
         let mut s1 = Dictionary::new();
         s1.insert("ekey".into(), Value::Data(ekey));
         s1.insert("eiv".into(), Value::Data(vec![0x66u8; 16]));
-        let s1_bp = plist::to_bytes_bplist00(&Value::Dictionary(s1)).unwrap();
+        let s1_bp = crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(s1)).unwrap();
         assert_eq!(send_rtsp(&mut rtsp, "SETUP", "rtsp://127.0.0.1/1", 4, Some("application/x-apple-binary-plist"), &s1_bp).0, 200);
 
         let stream_conn_id: u64 = 1_234_567_890_123;
@@ -1745,10 +1749,10 @@ mod tests {
         st_desc.insert("streamConnectionID".into(), Value::from(stream_conn_id));
         let mut s2 = Dictionary::new();
         s2.insert("streams".into(), Value::Array(vec![Value::Dictionary(st_desc)]));
-        let s2_bp = plist::to_bytes_bplist00(&Value::Dictionary(s2)).unwrap();
+        let s2_bp = crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(s2)).unwrap();
         let (code, s2_resp) = send_rtsp(&mut rtsp, "SETUP", "rtsp://127.0.0.1/1", 5, Some("application/x-apple-binary-plist"), &s2_bp);
         assert_eq!(code, 200);
-        let s2_val = plist::from_bytes(&s2_resp).unwrap();
+        let s2_val = crate::plist_ext::from_bytes(&s2_resp).unwrap();
         let data_port = s2_val
             .as_dictionary().unwrap()
             .get("streams").unwrap().as_array().unwrap()[0]
@@ -1835,6 +1839,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "needs playfair.dll (FairPlay), which is Windows-only")]
     fn test_tahap253_airplay_rtsp_event_port_and_ntp_timing_keepalive() {
         let _ = crate::mirror::start_airplay_mirror_session(
             Some("00000000-TEST-DEV-A"),
@@ -1863,10 +1868,10 @@ mod tests {
         let mut s1 = Dictionary::new();
         s1.insert("ekey".into(), Value::Data((0u8..72u8).collect()));
         s1.insert("eiv".into(), Value::Data(vec![0x55u8; 16]));
-        let s1_bp = plist::to_bytes_bplist00(&Value::Dictionary(s1)).unwrap();
+        let s1_bp = crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(s1)).unwrap();
         let (code, s1_resp) = send_rtsp(&mut rtsp, "SETUP", "rtsp://127.0.0.1/1", 3, Some("application/x-apple-binary-plist"), &s1_bp);
         assert_eq!(code, 200);
-        let s1_val = plist::from_bytes(&s1_resp).unwrap();
+        let s1_val = crate::plist_ext::from_bytes(&s1_resp).unwrap();
         let s1_dict = s1_val.as_dictionary().unwrap();
         let timing_port = s1_dict.get("timingPort").unwrap().as_unsigned_integer().unwrap() as u16;
         let event_port = s1_dict.get("eventPort").unwrap().as_unsigned_integer().unwrap() as u16;
@@ -1908,7 +1913,7 @@ mod tests {
         st_a.insert("type".into(), Value::from(96u64));
         let mut s2 = Dictionary::new();
         s2.insert("streams".into(), Value::Array(vec![Value::Dictionary(st_v), Value::Dictionary(st_a)]));
-        let s2_bp = plist::to_bytes_bplist00(&Value::Dictionary(s2)).unwrap();
+        let s2_bp = crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(s2)).unwrap();
         assert_eq!(send_rtsp(&mut rtsp, "SETUP", "rtsp://127.0.0.1/1", 4, Some("application/x-apple-binary-plist"), &s2_bp).0, 200);
         assert_eq!(send_rtsp(&mut rtsp, "RECORD", "rtsp://127.0.0.1/1", 5, None, &[]).0, 200);
         let (code, vol_body) = send_rtsp(&mut rtsp, "GET_PARAMETER", "rtsp://127.0.0.1/1", 6, Some("text/parameters"), b"volume\r\n");
@@ -1921,7 +1926,7 @@ mod tests {
         td_a.insert("type".into(), Value::from(96u64));
         let mut td = Dictionary::new();
         td.insert("streams".into(), Value::Array(vec![Value::Dictionary(td_a)]));
-        let td_bp = plist::to_bytes_bplist00(&Value::Dictionary(td)).unwrap();
+        let td_bp = crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(td)).unwrap();
         assert_eq!(send_rtsp(&mut rtsp, "TEARDOWN", "rtsp://127.0.0.1/1", 8, Some("application/x-apple-binary-plist"), &td_bp).0, 200);
 
         // Subsequent POST /feedback on the EXACT same RTSP TCP socket MUST still succeed (no Click-#1 drop!)
@@ -1933,6 +1938,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "needs playfair.dll (FairPlay), which is Windows-only")]
     fn test_tahap254_airplay_mirror_keeps_ctr_sync_across_odd_frames_kind5_and_idle_timeout() {
         let _ = crate::mirror::global_stop_screen();
 
@@ -1975,7 +1981,7 @@ mod tests {
         let mut s1 = Dictionary::new();
         s1.insert("ekey".into(), Value::Data(ekey.clone()));
         s1.insert("eiv".into(), Value::Data(vec![0x55u8; 16]));
-        let s1_bp = plist::to_bytes_bplist00(&Value::Dictionary(s1)).unwrap();
+        let s1_bp = crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(s1)).unwrap();
         assert_eq!(
             send_rtsp(
                 &mut rtsp,
@@ -1995,7 +2001,7 @@ mod tests {
         st_v.insert("streamConnectionID".into(), Value::from(conn_id));
         let mut s2 = Dictionary::new();
         s2.insert("streams".into(), Value::Array(vec![Value::Dictionary(st_v)]));
-        let s2_bp = plist::to_bytes_bplist00(&Value::Dictionary(s2)).unwrap();
+        let s2_bp = crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(s2)).unwrap();
         let (code, s2_resp) = send_rtsp(
             &mut rtsp,
             "SETUP",
@@ -2005,7 +2011,7 @@ mod tests {
             &s2_bp,
         );
         assert_eq!(code, 200);
-        let s2_val = plist::from_bytes(&s2_resp).unwrap();
+        let s2_val = crate::plist_ext::from_bytes(&s2_resp).unwrap();
         let data_port = s2_val
             .as_dictionary()
             .unwrap()
@@ -2142,6 +2148,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "needs playfair.dll (FairPlay), which is Windows-only")]
     fn test_tahap254_live_stream_delivers_realtime_post_connect_deltas_after_late_joiner() {
         let _ = crate::mirror::global_stop_screen();
 
@@ -2223,6 +2230,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "needs playfair.dll (FairPlay), which is Windows-only")]
     fn test_tahap255_gate_only_never_corrupts_airplay_live_broadcast_or_codec_when_rtp_arrives() {
         let _ = crate::mirror::global_stop_screen();
 
@@ -2252,7 +2260,7 @@ mod tests {
         ));
 
         // 2. Simulate 20 unexpected HEVC RTP packets (VPS/SPS/PPS + IDR) arriving on a `gate_only = true` worker
-        let mut depack = idevice::core_device::HevcDepacketizer::new();
+        let mut depack = crate::media_rtp::HevcDepacketizer::new();
         let mut au = Vec::new();
         let mut codec_ready = false;
         let mut sent_first_key = false;
@@ -2324,6 +2332,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "needs playfair.dll (FairPlay), which is Windows-only")]
     fn test_tahap255_wsapoll_layout_and_100_fragmented_multikb_airplay_frames_zero_drop() {
         let _ = crate::mirror::global_stop_screen();
 
@@ -2371,7 +2380,7 @@ mod tests {
         let mut s1 = Dictionary::new();
         s1.insert("ekey".into(), Value::Data((0u8..72u8).collect()));
         s1.insert("eiv".into(), Value::Data(vec![0x77u8; 16]));
-        let s1_bp = plist::to_bytes_bplist00(&Value::Dictionary(s1)).unwrap();
+        let s1_bp = crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(s1)).unwrap();
         assert_eq!(
             send_rtsp(&mut rtsp, "SETUP", "rtsp://198.51.100.33/99", 3, Some("application/x-apple-binary-plist"), &s1_bp).0,
             200
@@ -2383,7 +2392,7 @@ mod tests {
         st_v.insert("streamConnectionID".into(), Value::from(conn_id));
         let mut s2 = Dictionary::new();
         s2.insert("streams".into(), Value::Array(vec![Value::Dictionary(st_v)]));
-        let s2_bp = plist::to_bytes_bplist00(&Value::Dictionary(s2)).unwrap();
+        let s2_bp = crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(s2)).unwrap();
         let (code, s2_resp) = send_rtsp(
             &mut rtsp,
             "SETUP",
@@ -2393,7 +2402,7 @@ mod tests {
             &s2_bp,
         );
         assert_eq!(code, 200);
-        let s2_val = plist::from_bytes(&s2_resp).unwrap();
+        let s2_val = crate::plist_ext::from_bytes(&s2_resp).unwrap();
         let data_port = s2_val
             .as_dictionary().unwrap()
             .get("streams").unwrap().as_array().unwrap()[0]
@@ -2517,6 +2526,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "needs playfair.dll (FairPlay), which is Windows-only")]
     fn test_tahap256_airplay_setup_type96_audio_and_teardown_type96_preserves_video_and_rtsp() {
         let _ = crate::mirror::global_stop_screen();
         let _ = crate::mirror::start_airplay_mirror_session(
@@ -2555,10 +2565,10 @@ mod tests {
             "rtsp://198.51.100.51/1",
             3,
             Some("application/x-apple-binary-plist"),
-            &plist::to_bytes_bplist00(&Value::Dictionary(s1)).unwrap(),
+            &crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(s1)).unwrap(),
         );
         assert_eq!(code, 200);
-        let s1_d = plist::from_bytes(&s1_resp).unwrap().into_dictionary().unwrap();
+        let s1_d = crate::plist_ext::from_bytes(&s1_resp).unwrap().into_dictionary().unwrap();
         let timing_port = s1_d.get("timingPort").unwrap().as_unsigned_integer().unwrap() as u16;
         let event_port = s1_d.get("eventPort").unwrap().as_unsigned_integer().unwrap() as u16;
         assert!(timing_port > 0 && event_port > 0);
@@ -2591,10 +2601,10 @@ mod tests {
             "rtsp://198.51.100.51/1",
             6,
             Some("application/x-apple-binary-plist"),
-            &plist::to_bytes_bplist00(&Value::Dictionary(s2v)).unwrap(),
+            &crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(s2v)).unwrap(),
         );
         assert_eq!(code, 200);
-        let video_port = plist::from_bytes(&s2v_resp)
+        let video_port = crate::plist_ext::from_bytes(&s2v_resp)
             .unwrap()
             .as_dictionary().unwrap()
             .get("streams").unwrap().as_array().unwrap()[0]
@@ -2614,10 +2624,10 @@ mod tests {
             "rtsp://198.51.100.51/1",
             7,
             Some("application/x-apple-binary-plist"),
-            &plist::to_bytes_bplist00(&Value::Dictionary(s2a)).unwrap(),
+            &crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(s2a)).unwrap(),
         );
         assert_eq!(code, 200);
-        let s2a_st = plist::from_bytes(&s2a_resp)
+        let s2a_st = crate::plist_ext::from_bytes(&s2a_resp)
             .unwrap()
             .as_dictionary().unwrap()
             .get("streams").unwrap().as_array().unwrap()[0]
@@ -2680,7 +2690,7 @@ mod tests {
                 "rtsp://198.51.100.51/1",
                 8,
                 Some("application/x-apple-binary-plist"),
-                &plist::to_bytes_bplist00(&Value::Dictionary(td_body)).unwrap(),
+                &crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(td_body)).unwrap(),
             )
             .0,
             200
@@ -2729,6 +2739,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "needs playfair.dll (FairPlay), which is Windows-only")]
     fn test_tahap256_airplay_ntp_timing_immediate_probe_reply_and_udp_connreset_immunity() {
         let _ = crate::mirror::global_stop_screen();
         let _ = crate::mirror::start_airplay_mirror_session(
@@ -2769,10 +2780,10 @@ mod tests {
             "rtsp://127.0.0.1/1",
             3,
             Some("application/x-apple-binary-plist"),
-            &plist::to_bytes_bplist00(&Value::Dictionary(s1)).unwrap(),
+            &crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(s1)).unwrap(),
         );
         assert_eq!(code, 200);
-        let timing_port = plist::from_bytes(&s1_resp)
+        let timing_port = crate::plist_ext::from_bytes(&s1_resp)
             .unwrap()
             .as_dictionary().unwrap()
             .get("timingPort").unwrap().as_unsigned_integer().unwrap() as u16;
@@ -2821,6 +2832,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "needs playfair.dll (FairPlay), which is Windows-only")]
     fn test_tahap256_airplay_full_teardown_transitions_honestly_to_waiting_airplay_and_updates_note() {
         let _ = crate::mirror::global_stop_screen();
         let _ = crate::mirror::start_airplay_mirror_session(
@@ -2850,7 +2862,7 @@ mod tests {
         s1.insert("ekey".into(), Value::Data((0u8..72u8).collect()));
         s1.insert("eiv".into(), Value::Data(vec![0x77u8; 16]));
         assert_eq!(
-            send_rtsp(&mut rtsp, "SETUP", "rtsp://127.0.0.1/1", 3, Some("application/x-apple-binary-plist"), &plist::to_bytes_bplist00(&Value::Dictionary(s1)).unwrap()).0,
+            send_rtsp(&mut rtsp, "SETUP", "rtsp://127.0.0.1/1", 3, Some("application/x-apple-binary-plist"), &crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(s1)).unwrap()).0,
             200
         );
 
@@ -2866,10 +2878,10 @@ mod tests {
             "rtsp://127.0.0.1/1",
             4,
             Some("application/x-apple-binary-plist"),
-            &plist::to_bytes_bplist00(&Value::Dictionary(s2)).unwrap(),
+            &crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(s2)).unwrap(),
         );
         assert_eq!(code, 200);
-        let data_port = plist::from_bytes(&s2_resp)
+        let data_port = crate::plist_ext::from_bytes(&s2_resp)
             .unwrap()
             .as_dictionary().unwrap()
             .get("streams").unwrap().as_array().unwrap()[0]
@@ -2922,7 +2934,7 @@ mod tests {
         assert!(st_run.contains("Streaming AirPlay H.264 (60fps)"), "st_run={st_run}");
 
         // Send full TEARDOWN ({} = 42B bplist00!) -> state must honestly transition back to waiting_airplay!
-        let empty_bp = plist::to_bytes_bplist00(&Value::Dictionary(Dictionary::new())).unwrap();
+        let empty_bp = crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(Dictionary::new())).unwrap();
         assert_eq!(empty_bp.len(), 42);
         assert_eq!(
             send_rtsp(&mut rtsp, "TEARDOWN", "rtsp://127.0.0.1/1", 5, Some("application/x-apple-binary-plist"), &empty_bp).0,
@@ -3000,7 +3012,7 @@ mod tests {
 
         // 3. Verify GET /info bplist00 consistency with mDNS TXT
         let bp = receiver.build_info_bplist(None, &[]);
-        let val = plist::from_bytes(&bp).expect("valid GET /info bplist00");
+        let val = crate::plist_ext::from_bytes(&bp).expect("valid GET /info bplist00");
         let d = val.as_dictionary().expect("info dict");
         assert_eq!(d.get("features").and_then(|v| v.as_unsigned_integer()), Some(feat_u64));
         assert_eq!(d.get("statusFlags").and_then(|v| v.as_unsigned_integer()), Some(68));
@@ -3018,6 +3030,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "needs playfair.dll (FairPlay), which is Windows-only")]
     fn test_tahap257_airplay_setup_s1_parses_signed_unsigned_timing_port_and_sends_ntp_to_peer() {
         use plist::{Dictionary, Value};
         use std::net::{TcpStream, UdpSocket};
@@ -3067,12 +3080,12 @@ mod tests {
         s1.insert("ekey".into(), Value::Data(vec![0x11u8; 72]));
         s1.insert("eiv".into(), Value::Data(vec![0x22u8; 16]));
         s1.insert("timingProtocol".into(), Value::String("NTP".into()));
-        s1.insert("timingPort".into(), Value::Integer(plist::Integer::Signed(peer_ntp_port as i64)));
+        s1.insert("timingPort".into(), Value::Integer(plist::Integer::from(peer_ntp_port as i64)));
         s1.insert("deviceID".into(), Value::String("SYNTH-HIDDEN-VALUE".into()));
-        let s1_bp = plist::to_bytes_bplist00(&Value::Dictionary(s1)).unwrap();
+        let s1_bp = crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(s1)).unwrap();
         let (sc, body) = send_rtsp(&mut rtsp, "SETUP", "rtsp://127.0.0.1/1", 5, Some("application/x-apple-binary-plist"), &s1_bp);
         assert_eq!(sc, 200);
-        let resp_val = plist::from_bytes(&body).unwrap();
+        let resp_val = crate::plist_ext::from_bytes(&body).unwrap();
         let resp_d = resp_val.as_dictionary().unwrap();
         let our_timing = resp_d.get("timingPort").and_then(|v| v.as_unsigned_integer()).unwrap() as u16;
         assert!(our_timing > 0);
@@ -3115,8 +3128,8 @@ mod tests {
         s1u.insert("ekey".into(), Value::Data(vec![0x11u8; 72]));
         s1u.insert("eiv".into(), Value::Data(vec![0x22u8; 16]));
         s1u.insert("timingProtocol".into(), Value::String("NTP".into()));
-        s1u.insert("timingPort".into(), Value::Integer(plist::Integer::Unsigned(peer_ntp_port as u64)));
-        let s1u_bp = plist::to_bytes_bplist00(&Value::Dictionary(s1u)).unwrap();
+        s1u.insert("timingPort".into(), Value::Integer(plist::Integer::from(peer_ntp_port as u64)));
+        let s1u_bp = crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(s1u)).unwrap();
         assert_eq!(send_rtsp(&mut rtsp, "SETUP", "rtsp://127.0.0.1/1", 6, Some("application/x-apple-binary-plist"), &s1u_bp).0, 200);
 
         std::thread::sleep(Duration::from_millis(60));
@@ -3135,6 +3148,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "needs playfair.dll (FairPlay), which is Windows-only")]
     fn test_tahap257_airplay_audio_type96_control_port_rtcp_sync_and_feedback_keepalive() {
         use plist::{Dictionary, Value};
         use std::io::Write;
@@ -3185,9 +3199,9 @@ mod tests {
             "rtsp://127.0.0.1/1",
             5,
             Some("application/x-apple-binary-plist"),
-            &plist::to_bytes_bplist00(&Value::Dictionary(s1)).unwrap(),
+            &crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(s1)).unwrap(),
         );
-        let event_port = plist::from_bytes(&s1_body)
+        let event_port = crate::plist_ext::from_bytes(&s1_body)
             .unwrap()
             .as_dictionary()
             .unwrap()
@@ -3218,10 +3232,10 @@ mod tests {
             "rtsp://127.0.0.1/1",
             6,
             Some("application/x-apple-binary-plist"),
-            &plist::to_bytes_bplist00(&Value::Dictionary(s2)).unwrap(),
+            &crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(s2)).unwrap(),
         );
         assert_eq!(sc2, 200);
-        let s2_val = plist::from_bytes(&s2_body).unwrap();
+        let s2_val = crate::plist_ext::from_bytes(&s2_body).unwrap();
         let s2_streams = s2_val
             .as_dictionary()
             .unwrap()
@@ -3282,7 +3296,7 @@ mod tests {
         let mut td96 = Dictionary::new();
         td96.insert("streams".into(), Value::Array(vec![Value::Dictionary(td96_s)]));
         assert_eq!(
-            send_rtsp(&mut rtsp, "TEARDOWN", "rtsp://127.0.0.1/1", 14, Some("application/x-apple-binary-plist"), &plist::to_bytes_bplist00(&Value::Dictionary(td96)).unwrap()).0,
+            send_rtsp(&mut rtsp, "TEARDOWN", "rtsp://127.0.0.1/1", 14, Some("application/x-apple-binary-plist"), &crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(td96)).unwrap()).0,
             200
         );
         assert_eq!(send_rtsp(&mut rtsp, "POST", "/feedback", 15, None, &[]).0, 200);
@@ -3290,7 +3304,7 @@ mod tests {
         assert_eq!(get_airplay_trace_counters().feedback_count, 4);
 
         // Full TEARDOWN {} -> teardownCount == 2
-        let empty_td = plist::to_bytes_bplist00(&Value::Dictionary(Dictionary::new())).unwrap();
+        let empty_td = crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(Dictionary::new())).unwrap();
         assert_eq!(
             send_rtsp(&mut rtsp, "TEARDOWN", "rtsp://127.0.0.1/1", 16, Some("application/x-apple-binary-plist"), &empty_td).0,
             200
@@ -3311,7 +3325,7 @@ mod tests {
             hevc: false,
         };
         let bp = receiver.build_info_bplist(None, &[]);
-        let val = plist::from_bytes(&bp).expect("valid GET /info bplist00");
+        let val = crate::plist_ext::from_bytes(&bp).expect("valid GET /info bplist00");
         let d = val.as_dictionary().expect("info dict");
 
         // Strict no-HEVC & no-PTP bits preserved
@@ -3341,6 +3355,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "needs playfair.dll (FairPlay), which is Windows-only")]
     fn test_tahap258_airplay_audio_pipeline_decrypts_decodes_handles_flush_mute_and_teardown96() {
         use crate::win_cng::Aes128CbcKey;
         use plist::{Dictionary, Value};
@@ -3445,7 +3460,7 @@ mod tests {
         s1.insert("eiv".into(), Value::Data(eiv.to_vec()));
         s1.insert("timingPort".into(), Value::from(0u64));
         assert_eq!(
-            send_rtsp(&mut rtsp, "SETUP", "rtsp://127.0.0.1/1", 5, Some("application/x-apple-binary-plist"), &plist::to_bytes_bplist00(&Value::Dictionary(s1)).unwrap()).0,
+            send_rtsp(&mut rtsp, "SETUP", "rtsp://127.0.0.1/1", 5, Some("application/x-apple-binary-plist"), &crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(s1)).unwrap()).0,
             200
         );
 
@@ -3466,10 +3481,10 @@ mod tests {
             "rtsp://127.0.0.1/1",
             6,
             Some("application/x-apple-binary-plist"),
-            &plist::to_bytes_bplist00(&Value::Dictionary(s2)).unwrap(),
+            &crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(s2)).unwrap(),
         );
         assert_eq!(sc2, 200);
-        let s2_val = plist::from_bytes(&s2_body).unwrap();
+        let s2_val = crate::plist_ext::from_bytes(&s2_body).unwrap();
         let aud_entry = s2_val
             .as_dictionary()
             .unwrap()
@@ -3536,7 +3551,7 @@ mod tests {
         let mut td96 = Dictionary::new();
         td96.insert("streams".into(), Value::Array(vec![Value::Dictionary(td96_s)]));
         assert_eq!(
-            send_rtsp(&mut rtsp, "TEARDOWN", "rtsp://127.0.0.1/1", 8, Some("application/x-apple-binary-plist"), &plist::to_bytes_bplist00(&Value::Dictionary(td96)).unwrap()).0,
+            send_rtsp(&mut rtsp, "TEARDOWN", "rtsp://127.0.0.1/1", 8, Some("application/x-apple-binary-plist"), &crate::plist_ext::to_bytes_bplist00(&Value::Dictionary(td96)).unwrap()).0,
             200
         );
         assert!(!get_airplay_audio_snapshot().active, "TEARDOWN type=96 must cleanly deactivate AirPlay audio!");
@@ -3648,6 +3663,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "needs playfair.dll (FairPlay), which is Windows-only")]
     fn test_tahap259_airplay_display_sweetspot_2160_and_live_idr_fast_forward() {
         // 1. Verify GET /info advertises exact sweet-spot HD+ Retina 2160x2160 @ 60fps, hevc=false, bit42=0
         let id = AirPlayIdentity::from_seed_and_mac([0x59u8; 32], "02:AA:BB:CC:DD:61".into());
@@ -3657,7 +3673,7 @@ mod tests {
             hevc: false,
         };
         let bp = receiver.build_info_bplist(None, &[]);
-        let val = plist::from_bytes(&bp).expect("valid GET /info bplist00");
+        let val = crate::plist_ext::from_bytes(&bp).expect("valid GET /info bplist00");
         let d = val.as_dictionary().expect("info dict");
         assert_eq!(d.get("hevc").and_then(|v| v.as_boolean()), Some(false));
         let feat = d.get("features").and_then(|v| v.as_unsigned_integer()).unwrap();
@@ -4015,6 +4031,7 @@ mod tests {
     }
 
     #[test]
+    #[cfg_attr(not(windows), ignore = "needs playfair.dll (FairPlay), which is Windows-only")]
     fn test_tahap275_airplay_tcp_eof_immediately_emits_disconnect_and_stopped_event() {
         use std::io::Write;
         use std::net::{TcpListener, TcpStream};
