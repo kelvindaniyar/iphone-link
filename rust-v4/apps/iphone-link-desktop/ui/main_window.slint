@@ -2942,7 +2942,7 @@ export component MainWindow inherits Window {
                                         clicked => { root.toggle-onscreen-keyboard(); }
                                     }
 
-                                    // Exact 15 Shortcut Cheat-Sheet Chips (Always Visible 2-Column Grid)
+                                    // Exact 17 Shortcut Cheat-Sheet Chips (Always Visible 2-Column Grid)
                                     HorizontalLayout {
                                         spacing: 5px;
                                         ShortcutPillChip { label: "Ctrl+A (Select All)"; dark-mode: root.dark-mode; }
@@ -2981,6 +2981,11 @@ export component MainWindow inherits Window {
                                     HorizontalLayout {
                                         spacing: 5px;
                                         ShortcutPillChip { label: "Alt+M (Mute)"; dark-mode: root.dark-mode; }
+                                        ShortcutPillChip { label: "Ctrl+1 (Home)"; dark-mode: root.dark-mode; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 5px;
+                                        ShortcutPillChip { label: "Ctrl+2 (Recent)"; dark-mode: root.dark-mode; }
                                         Rectangle { horizontal-stretch: 1; background: transparent; }
                                     }
                                 }

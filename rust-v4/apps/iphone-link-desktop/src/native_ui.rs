@@ -7742,6 +7742,8 @@ pub fn run_native_ui(
                     GlobalShortcutAction::WakeUnlock => u.invoke_wake_unlock(),
                     GlobalShortcutAction::ToggleMute => u.invoke_toggle_audio_mute(),
                     GlobalShortcutAction::SwipeBack => u.invoke_nav_swipe_back(),
+                    GlobalShortcutAction::NavHome => u.invoke_nav_home(),
+                    GlobalShortcutAction::NavRecent => u.invoke_nav_recent(),
                     GlobalShortcutAction::IosCmd(_) => {}
                 }
             }
@@ -12464,8 +12466,8 @@ mod tests {
         let main_src = include_str!("../ui/main_window.slint");
         assert_eq!(
             main_src.matches("ShortcutPillChip {").count(),
-            15,
-            "Must expose all 15 shortcut chips visibly matching Tahap 259"
+            17,
+            "Must expose all 17 shortcut chips (Tahap 259 + Ctrl+1/Ctrl+2 Home/Recent)"
         );
         for chip in [
             "Ctrl+A (Select All)",
@@ -12483,6 +12485,8 @@ mod tests {
             "Alt+D (Stealth)",
             "Alt+H (Landscape)",
             "Alt+M (Mute)",
+            "Ctrl+1 (Home)",
+            "Ctrl+2 (Recent)",
         ] {
             assert!(
                 main_src.contains(chip),
