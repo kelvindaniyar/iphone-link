@@ -101,6 +101,8 @@ pub enum GlobalShortcutAction {
     WakeUnlock,
     ToggleMute,
     SwipeBack,
+    NavHome,
+    NavRecent,
     IosCmd(&'static str),
 }
 
@@ -114,6 +116,8 @@ pub fn resolve_global_shortcut(vk: u16, ctrl: bool, alt: bool, _shift: bool) -> 
             0x41 => Some(GlobalShortcutAction::IosCmd("select-all")),  // Ctrl+A -> Cmd+A
             0x58 => Some(GlobalShortcutAction::IosCmd("cut")),         // Ctrl+X -> Cmd+X
             0x5A => Some(GlobalShortcutAction::IosCmd("undo")),        // Ctrl+Z -> Cmd+Z
+            0x31 => Some(GlobalShortcutAction::NavHome),               // Ctrl+1 -> Home
+            0x32 => Some(GlobalShortcutAction::NavRecent),             // Ctrl+2 -> Recent (App Switcher)
             _ => None,
         };
     }
@@ -139,7 +143,7 @@ pub fn resolve_global_shortcut(vk: u16, ctrl: bool, alt: bool, _shift: bool) -> 
 pub fn resolve_slint_shortcut(text: &str, ctrl: bool, alt: bool) -> Option<GlobalShortcutAction> {
     let ch = text.chars().next()?;
     let upper = ch.to_ascii_uppercase();
-    if upper.is_ascii_uppercase() {
+    if upper.is_ascii_uppercase() || upper.is_ascii_digit() {
         resolve_global_shortcut(upper as u16, ctrl, alt, false)
     } else {
         None
@@ -1512,6 +1516,30 @@ mod tests {
             repeat: false,
         });
         assert_eq!(rx.try_recv().unwrap(), GlobalShortcutAction::SwipeBack);
+    }
+
+    #[test]
+    fn test_ctrl_1_home_and_ctrl_2_recent_shortcuts() {
+        assert_eq!(resolve_global_shortcut(0x31, true, false, false), Some(GlobalShortcutAction::NavHome));
+        assert_eq!(resolve_global_shortcut(0x32, true, false, false), Some(GlobalShortcutAction::NavRecent));
+        // Plain digits and Alt+digit stay untouched (typed to iPhone / no shortcut)
+        assert_eq!(resolve_global_shortcut(0x31, false, false, false), None);
+        assert_eq!(resolve_global_shortcut(0x32, false, true, false), None);
+        assert_eq!(resolve_global_shortcut(0x33, true, false, false), None);
+        // Slint FocusScope fallback path resolves digit text too
+        assert_eq!(resolve_slint_shortcut("1", true, false), Some(GlobalShortcutAction::NavHome));
+        assert_eq!(resolve_slint_shortcut("2", true, false), Some(GlobalShortcutAction::NavRecent));
+
+        // Router delivers Ctrl+1 / Ctrl+2 to the UI dispatcher (which invokes nav-home / nav-recent)
+        let (tx, rx) = std::sync::mpsc::channel();
+        let router = NativeInputRouter::new(tx);
+        for (vk, want) in [(0x31u16, GlobalShortcutAction::NavHome), (0x32, GlobalShortcutAction::NavRecent)] {
+            router.handle_key_event(StageKeyEvent::KeyDown { vk, ctrl: true, alt: false, shift: false, repeat: false });
+            assert_eq!(rx.try_recv().unwrap(), want);
+        }
+        // Auto-repeat while holding must not spam Home / Recent
+        router.handle_key_event(StageKeyEvent::KeyDown { vk: 0x31, ctrl: true, alt: false, shift: false, repeat: true });
+        assert!(rx.try_recv().is_err());
     }
 
     #[test]

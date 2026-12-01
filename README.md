@@ -79,7 +79,7 @@ Colok kabel, langsung tampil. Kini iPhone 11-14 di iOS 27 tersambung lebih cepat
 - **Auto-Rotate 32 Skenario & Frame Penuh Dinamis:** Sinkronisasi otomatis orientasi potret / lanskap mengikuti iPhone/iPad pada jendela maupun layar penuh tanpa black bar di seluruh generasi iPhone (iPhone X/11/12/13/14/15/16/17 Pro) maupun iPad 4:3.
 - **Kontrol Input Presisi Tinggi (`iOS 27+`) & Quick Actions:**
   - **Trackpad Gestures (`30%-200%`)** dengan kurva kecepatan terkalibrasi (mode lambat tanpa fling berlebih) + **Keyboard HID** (termasuk `Alt+V` Paste langsung ke iPhone).
-  - *Quick Actions & Hotkeys*: Stealth Dim (`Alt+D`), Lock (`Alt+L`), Unlock PIN (`Alt+U`, terenkripsi Windows DPAPI lokal), Multi-Frame OCR (`Alt+C`), LAN Shortcut iOS Receiver (`Alt+B` port `8765`), Audio Mute (`Alt+M`), **1-Klik AMFI Developer Mode**, & **Salin Log Diagnostik Zero-PII**.
+  - *Quick Actions & Hotkeys*: Stealth Dim (`Alt+D`), Lock (`Alt+L`), Unlock PIN (`Alt+U`, terenkripsi Windows DPAPI lokal), Multi-Frame OCR (`Alt+C`), LAN Shortcut iOS Receiver (`Alt+B` port `8765`), Audio Mute (`Alt+M`), Home (`Ctrl+1`) & Recent/App Switcher (`Ctrl+2`), **1-Klik AMFI Developer Mode**, & **Salin Log Diagnostik Zero-PII**.
 - **Audio Sink Otomatis + Bluetooth A2DP:** Auto-start sinkronisasi audio saat mirroring dimulai dengan status sinkron antara Top Bar (`Alt+M`) dan kartu kontrol audio.
 - **WinHTTP In-App Auto-Updater:** Mulai `v5.0.0`, pemeriksaan dan pemasangan pembaruan rilis resmi berjalan otomatis di dalam aplikasi via WinHTTP native.
 
