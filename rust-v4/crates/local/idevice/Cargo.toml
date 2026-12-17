@@ -1,0 +1,32 @@
+[package]
+name = "idevice"
+version = "0.1.68"
+edition = "2021"
+license = "MIT"
+description = "Pure-Rust iOS usbmuxd, Lockdown, AMFI, CoreDeviceProxy, CDTunnel, and RSD client (=0.1.68 API)."
+
+[features]
+default = ["aws-lc"]
+aws-lc = []
+ring = []
+amfi = []
+usbmuxd = []
+core_device_proxy = []
+tunnel_tcp_stack = []
+rsd = []
+display_stream = ["rsd"]
+mobile_image_mounter = []
+tss = []
+cryptexd = ["rsd", "tss"]
+remote_pairing = []
+springboardservices = []
+notification_proxy = []
+house_arrest = []
+installation_proxy = []
+
+[dependencies]
+tokio = { version = "1", path = "../tokio", features = ["rt-multi-thread", "net", "sync", "time", "io-util", "fs"] }
+plist = { version = "1.8", path = "../plist" }
+serde = { version = "1.0", path = "../serde" }
+serde_json = { version = "1.0", path = "../serde_json" }
+tracing = { version = "0.1", path = "../tracing" }

@@ -28,6 +28,7 @@ use idevice::Idevice;
 use crate::link::{runtime, usbmux};
 use crate::mirror::{extend_seq, Picker};
 
+pub const RECEIVER_AUDIO_PORT: u16 = 50000;
 const RECEIVER_VIDEO_PORT: u16 = 50001;
 const XPC_WRAPPER_MAGIC: u32 = 0x29B0_0B92;
 const XPC_PAYLOAD_MAGIC: u32 = 0x4213_3742;
@@ -271,11 +272,93 @@ fn write_bplist_length_marker(out: &mut Vec<u8>, high_nibble: u8, len: usize) {
     }
 }
 
-/// Builds a valid Apple `bplist00` `negotiatorOffer` carrying a specific `session_id`
-/// inside a zlib-wrapped `avcMediaStreamNegotiatorMediaBlob` and `call_uuid_str`.
-pub fn build_video_offer_bplist_with_session_id(call_uuid_str: &str, session_id: u32) -> Vec<u8> {
-    let patched_pb = patch_offer_media_blob_session_id(session_id);
-    let media_blob_zlib = zlib_wrap_stored(&patched_pb);
+fn pb_push_varint_u64(out: &mut Vec<u8>, mut v: u64) {
+    loop {
+        let mut b = (v & 0x7F) as u8;
+        v >>= 7;
+        if v != 0 {
+            b |= 0x80;
+            out.push(b);
+        } else {
+            out.push(b);
+            break;
+        }
+    }
+}
+
+fn pb_push_uint_field(out: &mut Vec<u8>, field_num: u32, val: u64) {
+    pb_push_varint_u64(out, u64::from(field_num << 3));
+    pb_push_varint_u64(out, val);
+}
+
+fn pb_push_bytes_field(out: &mut Vec<u8>, field_num: u32, bytes: &[u8]) {
+    pb_push_varint_u64(out, u64::from((field_num << 3) | 2));
+    pb_push_varint_u64(out, bytes.len() as u64);
+    out.extend_from_slice(bytes);
+}
+
+fn pb_push_msg_field(out: &mut Vec<u8>, field_num: u32, build_inner: impl FnOnce(&mut Vec<u8>)) {
+    let mut inner = Vec::with_capacity(64);
+    build_inner(&mut inner);
+    pb_push_bytes_field(out, field_num, &inner);
+}
+
+fn ntp_timestamp_u64() -> u64 {
+    let unix_secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    unix_secs.saturating_add(2_208_988_800) << 32
+}
+
+/// Builds the uncompressed CoreDevice screen-sharing audio negotiation protobuf (`mode = 6`).
+pub fn build_audio_media_blob(session_id: u32, ntp_time: u64) -> Vec<u8> {
+    let mut out = Vec::with_capacity(200);
+    pb_push_uint_field(&mut out, 1, 1);
+    pb_push_uint_field(&mut out, 2, 1);
+    pb_push_msg_field(&mut out, 3, |m| {
+        pb_push_uint_field(m, 1, u64::from(session_id));
+        pb_push_uint_field(m, 2, 0);
+        pb_push_uint_field(m, 3, 0);
+        pb_push_uint_field(m, 4, 24_191);
+        pb_push_uint_field(m, 5, 0);
+        pb_push_uint_field(m, 6, 0);
+    });
+    pb_push_bytes_field(&mut out, 6, b"Viceroy 1.7.0");
+    pb_push_uint_field(&mut out, 8, 0);
+    let ladder: [(u64, u64, Option<u64>); 10] = [
+        (0, 20_000_000, Some(0x18000)),
+        (4074, 0, Some(0x4000)),
+        (0, 60_000_000, Some(0x40000)),
+        (0, 40_000_000, Some(0x3000)),
+        (16, 4100, None),
+        (0, 6_000_000, Some(0x20000)),
+        (4, 6500, None),
+        (0, 100_000_000, Some(0x100000)),
+        (1, 299, None),
+        (0, 75_000_000, Some(0x80000)),
+    ];
+    for (id, value, flags) in ladder {
+        pb_push_msg_field(&mut out, 9, |m| {
+            pb_push_uint_field(m, 1, id);
+            pb_push_uint_field(m, 2, value);
+            if let Some(f) = flags {
+                pb_push_uint_field(m, 3, f);
+            }
+        });
+    }
+    pb_push_uint_field(&mut out, 13, ntp_time);
+    pb_push_uint_field(&mut out, 14, 2);
+    pb_push_uint_field(&mut out, 16, 0);
+    pb_push_uint_field(&mut out, 18, 1);
+    out
+}
+
+fn encode_media_offer_bplist(
+    media_blob_zlib: &[u8],
+    mode: u8,
+    call_uuid_str: &str,
+) -> Result<Vec<u8>, String> {
     let remote_ep_info = hex_decode(OFFER_REMOTE_ENDPOINT_INFO_HEX);
     let call_id_bytes = if call_uuid_str.is_empty() {
         TEMPLATE_CALL_UUID
@@ -300,44 +383,65 @@ pub fn build_video_offer_bplist_with_session_id(call_uuid_str: &str, session_id:
 
     // Obj 1..=4: ASCII keys
     for k in keys {
+        if out.len() > u16::MAX as usize {
+            return Err("bplist offset overflow".to_string());
+        }
         offsets.push(out.len() as u16);
         write_bplist_length_marker(&mut out, 0x50, k.len());
         out.extend_from_slice(k);
     }
 
     // Obj 5: Data (zlib-wrapped avcMediaStreamNegotiatorMediaBlob)
+    if out.len() > u16::MAX as usize {
+        return Err("bplist offset overflow".to_string());
+    }
     offsets.push(out.len() as u16);
     write_bplist_length_marker(&mut out, 0x40, media_blob_zlib.len());
-    out.extend_from_slice(&media_blob_zlib);
+    out.extend_from_slice(media_blob_zlib);
 
-    // Obj 6: Int (avcMediaStreamNegotiatorMode = 5)
+    // Obj 6: Int (avcMediaStreamNegotiatorMode = 5 video / 6 audio)
+    if out.len() > u16::MAX as usize {
+        return Err("bplist offset overflow".to_string());
+    }
     offsets.push(out.len() as u16);
-    out.extend_from_slice(&[0x10, 0x05]);
+    out.extend_from_slice(&[0x10, mode]);
 
     // Obj 7: ASCII string (avcMediaStreamOptionCallID)
+    if out.len() > u16::MAX as usize {
+        return Err("bplist offset overflow".to_string());
+    }
     offsets.push(out.len() as u16);
     write_bplist_length_marker(&mut out, 0x50, call_id_bytes.len());
     out.extend_from_slice(call_id_bytes);
 
     // Obj 8: Data (avcMediaStreamOptionRemoteEndpointInfo)
+    if out.len() > u16::MAX as usize {
+        return Err("bplist offset overflow".to_string());
+    }
     offsets.push(out.len() as u16);
     write_bplist_length_marker(&mut out, 0x40, remote_ep_info.len());
     out.extend_from_slice(&remote_ep_info);
 
-    // Offset table (2-byte big-endian offsets)
     let offset_table_offset = out.len() as u64;
     for off in &offsets {
         out.extend_from_slice(&off.to_be_bytes());
     }
 
-    // 32-byte bplist00 trailer
     out.extend_from_slice(&[0u8; 6]);
     out.push(2); // offset_int_size = 2 bytes
     out.push(1); // object_ref_size = 1 byte
     out.extend_from_slice(&(offsets.len() as u64).to_be_bytes());
-    out.extend_from_slice(&0u64.to_be_bytes()); // top_object = 0
+    out.extend_from_slice(&0u64.to_be_bytes());
     out.extend_from_slice(&offset_table_offset.to_be_bytes());
-    out
+    Ok(out)
+}
+
+/// Builds a valid Apple `bplist00` `negotiatorOffer` carrying a specific `session_id`
+/// inside a zlib-wrapped `avcMediaStreamNegotiatorMediaBlob` and `call_uuid_str`.
+pub fn build_video_offer_bplist_with_session_id(call_uuid_str: &str, session_id: u32) -> Vec<u8> {
+    let patched_pb = patch_offer_media_blob_session_id(session_id);
+    let media_blob_zlib = zlib_wrap_stored(&patched_pb);
+    encode_media_offer_bplist(&media_blob_zlib, 0x05, call_uuid_str).unwrap_or_default()
 }
 
 /// Builds a `negotiatorOffer` `bplist00` with a freshly generated random `session_id` per session.
@@ -346,6 +450,203 @@ pub fn build_video_offer_bplist(call_uuid_str: &str) -> (Vec<u8>, u32) {
     let session_id = generate_random_session_id();
     let bplist = build_video_offer_bplist_with_session_id(call_uuid_str, session_id);
     (bplist, session_id)
+}
+
+/// Builds a valid Apple `bplist00` `negotiatorOffer` (`avcMediaStreamNegotiatorMode = 6`)
+/// for CoreDevice audio streaming (`RECEIVER_AUDIO_PORT = 50000`).
+pub fn build_audio_offer_bplist_with_session_id(
+    call_uuid_str: &str,
+    session_id: u32,
+) -> Result<Vec<u8>, String> {
+    let audio_pb = build_audio_media_blob(session_id, ntp_timestamp_u64());
+    let media_blob_zlib = zlib_wrap_stored(&audio_pb);
+    encode_media_offer_bplist(&media_blob_zlib, 0x06, call_uuid_str)
+}
+
+/// Builds an audio `negotiatorOffer` `bplist00` with a fresh `session_id`.
+pub fn build_audio_offer_bplist(call_uuid_str: &str) -> Result<(Vec<u8>, u32), String> {
+    let session_id = generate_random_session_id();
+    let bplist = build_audio_offer_bplist_with_session_id(call_uuid_str, session_id)?;
+    Ok((bplist, session_id))
+}
+
+fn parse_rtp_header_strict(packet: &[u8]) -> Option<(u16, u32, &[u8])> {
+    if packet.len() < 12 {
+        return None;
+    }
+    if (packet[0] >> 6) != 2 {
+        return None;
+    }
+    let has_padding = (packet[0] & 0x20) != 0;
+    let has_extension = (packet[0] & 0x10) != 0;
+    let csrc_count = (packet[0] & 0x0F) as usize;
+    let seq = u16::from_be_bytes([packet[2], packet[3]]);
+    let ssrc = u32::from_be_bytes([packet[8], packet[9], packet[10], packet[11]]);
+
+    let mut off = 12usize.checked_add(csrc_count * 4)?;
+    if off > packet.len() {
+        return None;
+    }
+    if has_extension {
+        if off + 4 > packet.len() {
+            return None;
+        }
+        let ext_words = u16::from_be_bytes([packet[off + 2], packet[off + 3]]) as usize;
+        off = off.checked_add(4 + ext_words * 4)?;
+        if off > packet.len() {
+            return None;
+        }
+    }
+
+    let mut end = packet.len();
+    if has_padding {
+        if end <= off {
+            return None;
+        }
+        let pad_len = packet[end - 1] as usize;
+        if pad_len == 0 || off + pad_len > end {
+            return None;
+        }
+        end -= pad_len;
+    }
+
+    Some((seq, ssrc, &packet[off..end]))
+}
+
+/// Strictly parses RFC 3550 + RFC 3640 AAC-hbr AU-header audio RTP packets without panicking on
+/// truncated, corrupted, extended (`X`), CSRC, or padded (`P`) packets.
+pub fn parse_audio_rtp_payload(packet: &[u8]) -> Option<Vec<&[u8]>> {
+    let (_, _, payload) = parse_rtp_header_strict(packet)?;
+    if payload.len() < 2 {
+        return None;
+    }
+    let au_headers_len_bits = u16::from_be_bytes([payload[0], payload[1]]) as usize;
+    if au_headers_len_bits < 16 || au_headers_len_bits % 16 != 0 {
+        return None;
+    }
+    let au_headers_bytes = au_headers_len_bits / 8;
+    if 2usize.checked_add(au_headers_bytes)? > payload.len() {
+        return None;
+    }
+    let au_count = au_headers_len_bits / 16;
+    let mut data_off = 2 + au_headers_bytes;
+    let mut aus = Vec::with_capacity(au_count);
+    for i in 0..au_count {
+        let hdr = u16::from_be_bytes([payload[2 + i * 2], payload[2 + i * 2 + 1]]);
+        let au_size = (hdr >> 3) as usize;
+        if au_size == 0 {
+            return None;
+        }
+        let next_off = data_off.checked_add(au_size)?;
+        if next_off > payload.len() {
+            return None;
+        }
+        aus.push(&payload[data_off..next_off]);
+        data_off = next_off;
+    }
+    if data_off != payload.len() {
+        return None;
+    }
+    Some(aus)
+}
+
+/// Extracts CoreDevice AAC-ELD Access Units from an incoming UDP audio RTP packet,
+/// supporting both RFC 3640 AU-header framing and raw single-AU CoreDevice payloads.
+pub fn extract_coredevice_audio_aus(packet: &[u8]) -> Option<(u16, u32, Vec<Vec<u8>>)> {
+    let (seq, ssrc, payload) = parse_rtp_header_strict(packet)?;
+    if payload.is_empty() {
+        return None;
+    }
+    if let Some(aus) = parse_audio_rtp_payload(packet) {
+        return Some((seq, ssrc, aus.into_iter().map(|s| s.to_vec()).collect()));
+    }
+    Some((seq, ssrc, vec![payload.to_vec()]))
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum CoreDeviceUdpChannel {
+    Audio,
+    Video,
+    Other,
+}
+
+/// Demultiplexes CoreDevice CDTunnel UDP traffic strictly by destination port
+/// (`50000` -> audio, `50001` -> video).
+pub fn classify_coredevice_udp_port(dport: u16) -> CoreDeviceUdpChannel {
+    match dport {
+        RECEIVER_AUDIO_PORT => CoreDeviceUdpChannel::Audio,
+        RECEIVER_VIDEO_PORT => CoreDeviceUdpChannel::Video,
+        _ => CoreDeviceUdpChannel::Other,
+    }
+}
+
+fn build_start_audio_xpc_request(
+    dev_id_str: &str,
+    inv_id_str: &str,
+    sess_uuid_bytes: [u8; 16],
+    audio_offer_bplist: Vec<u8>,
+    receiver_ip: &str,
+    sender_ip: &str,
+) -> XpcVal {
+    XpcVal::Dict(vec![
+        (
+            "CoreDevice.CoreDeviceDDIProtocolVersion".into(),
+            XpcVal::Int64(2),
+        ),
+        (
+            "CoreDevice.coreDeviceVersion".into(),
+            XpcVal::Dict(vec![
+                (
+                    "components".into(),
+                    XpcVal::Array(vec![XpcVal::Uint64(629), XpcVal::Uint64(3)]),
+                ),
+                ("originalComponentsCount".into(), XpcVal::Int64(2)),
+                ("stringValue".into(), XpcVal::Str("629.3".into())),
+            ]),
+        ),
+        ("CoreDevice.deviceIdentifier".into(), XpcVal::Str(dev_id_str.into())),
+        (
+            "CoreDevice.featureIdentifier".into(),
+            XpcVal::Str("com.apple.coredevice.feature.startmediastream".into()),
+        ),
+        ("CoreDevice.action".into(), XpcVal::Dict(Vec::new())),
+        (
+            "CoreDevice.actionIdentifier".into(),
+            XpcVal::Str("com.apple.coredevice.action.mediastreamstart".into()),
+        ),
+        (
+            "CoreDevice.input".into(),
+            XpcVal::Dict(vec![
+                ("clientSupportedFeatures".into(), XpcVal::Uint64(140)),
+                ("direction".into(), XpcVal::Str("output".into())),
+                ("negotiatorOffer".into(), XpcVal::Data(audio_offer_bplist)),
+                (
+                    "options".into(),
+                    XpcVal::Dict(vec![
+                        (
+                            "AVCMediaStreamNegotiatorAccessNetworkType".into(),
+                            XpcVal::Dict(vec![("int".into(), XpcVal::Int64(1))]),
+                        ),
+                        (
+                            "AVCMediaStreamNegotiatorTransportProtocolType".into(),
+                            XpcVal::Dict(vec![("int".into(), XpcVal::Int64(2))]),
+                        ),
+                        (
+                            "avcMediaStreamOptionClientSessionID".into(),
+                            XpcVal::Dict(vec![("uuid".into(), XpcVal::Uuid(sess_uuid_bytes))]),
+                        ),
+                    ]),
+                ),
+                ("receiverIP".into(), XpcVal::Str(receiver_ip.into())),
+                ("receiverPort".into(), XpcVal::Uint64(u64::from(RECEIVER_AUDIO_PORT))),
+                ("senderIP".into(), XpcVal::Str(sender_ip.into())),
+                ("senderPort".into(), XpcVal::Uint64(u64::from(RECEIVER_AUDIO_PORT))),
+                ("timeout".into(), XpcVal::Uint64(20)),
+                ("type".into(), XpcVal::Str("audio".into())),
+            ]),
+        ),
+        ("CoreDevice.invocationIdentifier".into(), XpcVal::Str(inv_id_str.into())),
+    ])
 }
 
 /// Translates CoreDevice DisplayService errors (notably code `9022` when iPhone is busy
@@ -813,10 +1114,24 @@ fn parse_tcp_win_scale(opts: &[u8]) -> Option<u8> {
     None
 }
 
+fn tcp_monotonic_ms() -> u64 {
+    static TCP_EPOCH: OnceLock<Instant> = OnceLock::new();
+    (TCP_EPOCH.get_or_init(Instant::now).elapsed().as_millis() as u64).saturating_add(10_000)
+}
+
+/// Converts an optional retransmit/ZWP wait duration into a monotonic wakeup deadline in ms (`0` = disarmed).
+pub fn compute_rto_wakeup_deadline_ms(now_ms: u64, next_wait: Option<Duration>) -> u64 {
+    match next_wait {
+        Some(d) => now_ms.saturating_add((d.as_millis() as u64).max(1)),
+        None => 0,
+    }
+}
+
 struct TcpRouteEntry {
     tx: mpsc::Sender<TcpSeg>,
     read_waker: Arc<Mutex<Option<std::task::Waker>>>,
     write_waker: Arc<Mutex<Option<std::task::Waker>>>,
+    rto_wake_at_ms: Arc<AtomicU64>,
 }
 
 type TcpRoutes = Arc<Mutex<HashMap<(u16, u16), TcpRouteEntry>>>;
@@ -826,6 +1141,34 @@ fn wake_route_reader(slot: &Arc<Mutex<Option<std::task::Waker>>>) {
     if let Some(waker) = w {
         waker.wake();
     }
+}
+
+/// Wakes any `CdTcpRw` reader/writer whose scheduled RTO/ZWP timer has expired as of `now_ms`.
+fn poll_routes_for_expired_rto(routes: &TcpRoutes, now_ms: u64) -> usize {
+    let mut expired = Vec::new();
+    if let Ok(guard) = routes.lock() {
+        for entry in guard.values() {
+            let wake_at = entry.rto_wake_at_ms.load(Ordering::Acquire);
+            if wake_at > 0
+                && now_ms >= wake_at
+                && entry
+                    .rto_wake_at_ms
+                    .compare_exchange(wake_at, 0, Ordering::AcqRel, Ordering::Acquire)
+                    .is_ok()
+            {
+                expired.push((
+                    Arc::clone(&entry.read_waker),
+                    Arc::clone(&entry.write_waker),
+                ));
+            }
+        }
+    }
+    let woken = expired.len();
+    for (r_slot, w_slot) in expired {
+        wake_route_reader(&r_slot);
+        wake_route_reader(&w_slot);
+    }
+    woken
 }
 
 fn noop_waker() -> Waker {
@@ -1031,7 +1374,7 @@ fn compact_tunnel_rx_cursor(buf: &mut Vec<u8>, pos: &mut usize) {
     }
 }
 
-struct CdTunnelRouter {
+pub(crate) struct CdTunnelRouter {
     src_ip: [u8; 16],
     dst_ip: [u8; 16],
     src_str: String,
@@ -1335,6 +1678,8 @@ impl CdTunnelRouter {
                         }
                     }
 
+                    let _ = poll_routes_for_expired_rto(&routes_rd, tcp_monotonic_ms());
+
                     let tx_idle_or_blocked =
                         (tx_pending.is_empty() && tx_in_flight_pos >= tx_in_flight.len())
                             || tx_blocked;
@@ -1419,6 +1764,7 @@ impl CdTunnelRouter {
         let (seg_tx, seg_rx) = mpsc::channel();
         let read_waker = Arc::new(Mutex::new(None));
         let write_waker = Arc::new(Mutex::new(None));
+        let rto_wake_at_ms = Arc::new(AtomicU64::new(0));
         if let Ok(mut g) = self.tcp_routes.lock() {
             g.insert(
                 (sport, dport),
@@ -1426,6 +1772,7 @@ impl CdTunnelRouter {
                     tx: seg_tx,
                     read_waker: Arc::clone(&read_waker),
                     write_waker: Arc::clone(&write_waker),
+                    rto_wake_at_ms: Arc::clone(&rto_wake_at_ms),
                 },
             );
         }
@@ -1503,6 +1850,7 @@ impl CdTunnelRouter {
             read_timeout: Duration::from_secs(10),
             read_waker,
             write_waker,
+            rto_wake_at_ms,
             peer_closed: false,
             router_stopped: self.stop_pump.clone(),
         })
@@ -1547,6 +1895,7 @@ struct CdTcpConn {
     read_timeout: Duration,
     read_waker: Arc<Mutex<Option<std::task::Waker>>>,
     write_waker: Arc<Mutex<Option<std::task::Waker>>>,
+    rto_wake_at_ms: Arc<AtomicU64>,
     peer_closed: bool,
     router_stopped: Arc<AtomicBool>,
 }
@@ -1572,6 +1921,11 @@ impl Drop for CdTcpConn {
 }
 
 impl CdTcpConn {
+    fn arm_rto_wakeup(&self, next_wait: Option<Duration>) {
+        let deadline = compute_rto_wakeup_deadline_ms(tcp_monotonic_ms(), next_wait);
+        self.rto_wake_at_ms.store(deadline, Ordering::Release);
+    }
+
     fn apply_peer_ack(&mut self, seg: &TcpSeg) {
         if (seg.flags & 0x10) == 0 {
             return;
@@ -2053,7 +2407,10 @@ impl tokio::io::AsyncRead for CdTcpRw {
             }
         }
         if !guard.unacked.is_empty() {
-            let _ = guard.check_retransmit_or_zwp(Instant::now(), false)?;
+            let next_wait = guard.check_retransmit_or_zwp(Instant::now(), false)?;
+            guard.arm_rto_wakeup(next_wait);
+        } else {
+            guard.arm_rto_wakeup(None);
         }
         if !guard.rx_buf.is_empty() {
             let n = guard.rx_buf.len().min(buf.unfilled_mut().len());
@@ -2092,6 +2449,10 @@ impl tokio::io::AsyncRead for CdTcpRw {
             }
             return Poll::Ready(Ok(()));
         }
+        if !guard.unacked.is_empty() {
+            let next_wait = guard.check_retransmit_or_zwp(Instant::now(), false)?;
+            guard.arm_rto_wakeup(next_wait);
+        }
         Poll::Pending
     }
 }
@@ -2115,7 +2476,8 @@ impl tokio::io::AsyncWrite for CdTcpRw {
                 "TCP peer closed",
             )));
         }
-        let _ = guard.check_retransmit_or_zwp(Instant::now(), true)?;
+        let next_wait = guard.check_retransmit_or_zwp(Instant::now(), true)?;
+        guard.arm_rto_wakeup(next_wait);
         let sent = guard
             .send_windowed_slice(buf)
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::BrokenPipe, e))?;
@@ -2148,7 +2510,8 @@ impl tokio::io::AsyncWrite for CdTcpRw {
             }
             return Poll::Ready(Ok(sent_retry));
         }
-        let _ = guard.check_retransmit_or_zwp(Instant::now(), true)?;
+        let next_wait_pending = guard.check_retransmit_or_zwp(Instant::now(), true)?;
+        guard.arm_rto_wakeup(next_wait_pending);
         Poll::Pending
     }
 
@@ -2157,7 +2520,8 @@ impl tokio::io::AsyncWrite for CdTcpRw {
         guard
             .drain_nonblocking_for_async()
             .map_err(|e| std::io::Error::new(std::io::ErrorKind::ConnectionReset, e))?;
-        let _ = guard.check_retransmit_or_zwp(Instant::now(), false)?;
+        let next_wait = guard.check_retransmit_or_zwp(Instant::now(), false)?;
+        guard.arm_rto_wakeup(next_wait);
         if guard.unacked.is_empty() {
             return Poll::Ready(Ok(()));
         }
@@ -2188,7 +2552,8 @@ impl tokio::io::AsyncWrite for CdTcpRw {
                 "TCP peer closed before ACK flush completed",
             )));
         }
-        let _ = guard.check_retransmit_or_zwp(Instant::now(), false)?;
+        let next_wait_pending = guard.check_retransmit_or_zwp(Instant::now(), false)?;
+        guard.arm_rto_wakeup(next_wait_pending);
         Poll::Pending
     }
 
@@ -2197,8 +2562,8 @@ impl tokio::io::AsyncWrite for CdTcpRw {
     }
 }
 
-struct CdTunnelRsdProvider {
-    router: Arc<CdTunnelRouter>,
+pub(crate) struct CdTunnelRsdProvider {
+    pub(crate) router: Arc<CdTunnelRouter>,
 }
 
 impl idevice::provider::RsdProvider for CdTunnelRsdProvider {
@@ -2630,6 +2995,7 @@ static TCP_ACKS_SENT: AtomicU64 = AtomicU64::new(0);
 static RTCP_SR_RECEIVED: AtomicU64 = AtomicU64::new(0);
 static RTCP_RR_WITH_LSR_SENT: AtomicU64 = AtomicU64::new(0);
 static RTCP_BW_FEEDBACK_SENT: AtomicU64 = AtomicU64::new(0);
+static COREDEVICE_AUDIO_RTCP_RR_SENT: AtomicU64 = AtomicU64::new(0);
 static INDIGO_PING_TIMEOUT_RECONNECTS: AtomicU64 = AtomicU64::new(0);
 static UHID_CONSUMER_REPORTS_SENT: AtomicU64 = AtomicU64::new(0);
 static DISPLAY_XPC_PINGS_SENT: AtomicU64 = AtomicU64::new(0);
@@ -3162,6 +3528,7 @@ pub fn reset_physical_hid_counters_for_test() {
     RTCP_SR_RECEIVED.store(0, Ordering::SeqCst);
     RTCP_RR_WITH_LSR_SENT.store(0, Ordering::SeqCst);
     RTCP_BW_FEEDBACK_SENT.store(0, Ordering::SeqCst);
+    COREDEVICE_AUDIO_RTCP_RR_SENT.store(0, Ordering::SeqCst);
     INDIGO_PING_TIMEOUT_RECONNECTS.store(0, Ordering::SeqCst);
     UHID_CONSUMER_REPORTS_SENT.store(0, Ordering::SeqCst);
     reset_physical_session_diagnostics();
@@ -3170,6 +3537,20 @@ pub fn reset_physical_hid_counters_for_test() {
 #[cfg(test)]
 pub(crate) fn set_physical_hid_active_for_test(active: bool) {
     PHYSICAL_HID_ACTIVE.store(active, Ordering::SeqCst);
+}
+
+/// Dispatches ZeroDoubleAudio HID volume sequences (`0x00EA` mute / `0x00E9` restore)
+/// non-blockingly over the live physical HID worker if active.
+pub fn dispatch_zero_double_audio_usages(usages: Vec<u16>) -> bool {
+    if usages.is_empty() || !PHYSICAL_HID_ACTIVE.load(Ordering::Acquire) {
+        return false;
+    }
+    let mut events = Vec::with_capacity(usages.len() * 2);
+    for usage in usages {
+        events.push((0x0C, usage, true, 25));
+        events.push((0x0C, usage, false, 25));
+    }
+    enqueue_physical_hid_command(PhysicalHidCommand::ButtonSequence { events })
 }
 
 pub fn enqueue_physical_hid_command(cmd: PhysicalHidCommand) -> bool {
@@ -4542,6 +4923,36 @@ async fn run_physical_wifi_display_async_ex(
     Err(format_wifi_remote_pairing_error(&ip, Some(&merged_err), false))
 }
 
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub(crate) struct RsdServicePorts {
+    pub disp_port: u16,
+    pub indigo_port: u16,
+    pub uhid_port: u16,
+    pub pb_port: u16,
+    pub np_port: u16,
+}
+
+fn extract_rsd_service_ports(info: &XpcVal) -> RsdServicePorts {
+    let svc_port = |svc: &str| -> u16 {
+        info.dict_get("Services")
+            .and_then(|s| s.dict_get(svc))
+            .and_then(|d| d.dict_get("Port"))
+            .and_then(|v| {
+                v.as_u64()
+                    .or_else(|| v.as_str().and_then(|s| s.parse::<u64>().ok()))
+            })
+            .unwrap_or(0)
+            .min(u64::from(u16::MAX)) as u16
+    };
+    RsdServicePorts {
+        disp_port: svc_port("com.apple.coredevice.displayservice"),
+        indigo_port: svc_port("com.apple.coredevice.hid.indigo"),
+        uhid_port: svc_port("com.apple.coredevice.hid.universalhidservice"),
+        pb_port: svc_port(crate::pasteboard::SERVICE_PASTEBOARD),
+        np_port: svc_port(crate::pasteboard::SERVICE_NOTIFICATION_PROXY_RSD),
+    }
+}
+
 async fn run_physical_tunnel_display_async(
     raw_tunnel: Box<dyn idevice::ReadWrite>,
     src_ip: Ipv6Addr,
@@ -4613,21 +5024,12 @@ async fn run_physical_tunnel_display_async(
             }
         }
     }
-    let extract_ports = |info: &XpcVal| -> (u16, u16, u16) {
-        let svc_port = |svc: &str| -> u16 {
-            info.dict_get("Services")
-                .and_then(|s| s.dict_get(svc))
-                .and_then(|d| d.dict_get("Port"))
-                .and_then(XpcVal::as_u64)
-                .unwrap_or(0) as u16
-        };
-        (
-            svc_port("com.apple.coredevice.displayservice"),
-            svc_port("com.apple.coredevice.hid.indigo"),
-            svc_port("com.apple.coredevice.hid.universalhidservice"),
-        )
-    };
-    let (mut disp_port, mut indigo_port, mut uhid_port) = extract_ports(&peer_info);
+    let ports_init = extract_rsd_service_ports(&peer_info);
+    let mut disp_port = ports_init.disp_port;
+    let mut indigo_port = ports_init.indigo_port;
+    let mut uhid_port = ports_init.uhid_port;
+    let mut pb_port = ports_init.pb_port;
+    let mut np_port = ports_init.np_port;
 
     // Tahap 251 Pilar 4: Auto-mount real DDI (Cryptex1 iOS 27+ / Personalized iOS 17–26) +
     // RSD reconnect (up to 3x @ 400 ms) whenever fresh-reboot iPhone omits DisplayService.
@@ -4688,11 +5090,13 @@ async fn run_physical_tunnel_display_async(
                     .rpc_with_timeout(&rsd_handshake, false, Duration::from_secs(5))
                     .await
                 {
-                    let (d_p, i_p, u_p) = extract_ports(&next_info);
-                    if d_p != 0 {
-                        disp_port = d_p;
-                        indigo_port = i_p;
-                        uhid_port = u_p;
+                    let next_ports = extract_rsd_service_ports(&next_info);
+                    if next_ports.disp_port != 0 {
+                        disp_port = next_ports.disp_port;
+                        indigo_port = next_ports.indigo_port;
+                        uhid_port = next_ports.uhid_port;
+                        pb_port = next_ports.pb_port;
+                        np_port = next_ports.np_port;
                         peer_info = next_info;
                         refreshed_xpc = Some(next_xpc);
                         break;
@@ -4843,6 +5247,109 @@ async fn run_physical_tunnel_display_async(
             hid_rx,
         );
     }
+    let _pasteboard_guard = if !gate_only {
+        Some(crate::pasteboard::start_session_pasteboard_worker(
+            router.clone(),
+            pb_port,
+            np_port,
+            is_wifi_transport,
+            session_gen,
+            stop.clone(),
+        ))
+    } else {
+        None
+    };
+
+    struct CoreDeviceAudioSessionGuard;
+    impl Drop for CoreDeviceAudioSessionGuard {
+        fn drop(&mut self) {
+            if let Some(usages) = iphone_link_audio::global_zero_double_audio_guard().on_stream_stop() {
+                let _ = dispatch_zero_double_audio_usages(usages);
+            }
+            iphone_link_audio::stop_global_coredevice_audio_player();
+        }
+    }
+    let _audio_guard = CoreDeviceAudioSessionGuard;
+
+    let mut audio_stream_started = false;
+    let mut audio_rtcp_port: u16 = 0;
+    let mut audio_ours_ssrc: u32 = 0;
+    let mut audio_theirs_ssrc: u32 = 0;
+    let mut audio_highest_seq: u32 = 0;
+    let mut audio_last_sr_ntp_mid: u32 = 0;
+    let mut audio_last_sr_recv_at: Option<Instant> = None;
+    let mut last_audio_rtcp_at = Instant::now();
+    let mut audio_first_pkt_notified = false;
+
+    if !gate_only {
+        iphone_link_audio::global_zero_double_audio_guard().reset();
+        let (_, audio_call_uuid) = new_random_uuid_bytes_and_str();
+        let (_, audio_inv_id) = new_random_uuid_bytes_and_str();
+        match build_audio_offer_bplist(&audio_call_uuid) {
+            Ok((audio_offer, audio_offer_sid)) => {
+                let audio_req = build_start_audio_xpc_request(
+                    &dev_id_str,
+                    &audio_inv_id,
+                    sess_uuid_bytes,
+                    audio_offer,
+                    &router.src_str,
+                    &router.dst_str,
+                );
+                match disp_xpc
+                    .rpc_with_timeout(&audio_req, true, Duration::from_secs(4))
+                    .await
+                {
+                    Ok(audio_ans) => {
+                        if let Some(err_obj) = audio_ans.dict_get("CoreDevice.error") {
+                            let code = err_obj.dict_get("code").and_then(XpcVal::as_u32_lossless);
+                            let msg = err_obj
+                                .dict_get("userInfo")
+                                .and_then(|u| u.dict_get("NSLocalizedDescription"))
+                                .and_then(XpcVal::as_str)
+                                .unwrap_or("DisplayService audio startmediastream rejected");
+                            crate::diag_log::record(
+                                "coredevice_audio",
+                                &format!("nonfatal_audio_rejected code={code:?} msg={msg}"),
+                            );
+                        } else {
+                            let (a_rtcp, a_ours, a_theirs) =
+                                extract_rtcp_from_xpc_answer_with_default(&audio_ans, audio_offer_sid);
+                            audio_rtcp_port = a_rtcp;
+                            audio_ours_ssrc = a_ours;
+                            audio_theirs_ssrc = a_theirs;
+                            audio_stream_started = true;
+                            iphone_link_audio::global_zero_double_audio_guard()
+                                .mark_audio_stream_started();
+                            if let Err(e) = iphone_link_audio::start_global_coredevice_audio_player() {
+                                crate::diag_log::record(
+                                    "coredevice_audio",
+                                    &format!("nonfatal_wasapi_init_warning err={e}"),
+                                );
+                            }
+                            crate::diag_log::record(
+                                "coredevice_audio",
+                                &format!(
+                                    "audio_started rtcp_port={audio_rtcp_port} ours=0x{audio_ours_ssrc:08x} theirs=0x{audio_theirs_ssrc:08x}"
+                                ),
+                            );
+                        }
+                    }
+                    Err(e) => {
+                        crate::diag_log::record(
+                            "coredevice_audio",
+                            &format!("nonfatal_audio_rpc_error err={e}"),
+                        );
+                    }
+                }
+            }
+            Err(e) => {
+                crate::diag_log::record(
+                    "coredevice_audio",
+                    &format!("nonfatal_audio_offer_error err={e}"),
+                );
+            }
+        }
+    }
 
     if !gate_only {
         crate::mirror::update_stage_status(
@@ -4921,8 +5428,65 @@ async fn run_physical_tunnel_display_async(
     while !stop.load(Ordering::Relaxed) && crate::mirror::current_live_session_gen() == session_gen {
         match udp_rx.recv_timeout(Duration::from_millis(80)) {
             Ok((sport, dport, data)) => {
-                if dport != RECEIVER_VIDEO_PORT {
-                    continue;
+                match classify_coredevice_udp_port(dport) {
+                    CoreDeviceUdpChannel::Audio => {
+                        last_any_tunnel_rx_at = Instant::now();
+                        if audio_rtcp_port == 0 && sport != 0 {
+                            audio_rtcp_port = sport;
+                        }
+                        if is_rtcp(&data) {
+                            if let Some((sr_ssrc, ntp_mid)) = parse_rtcp_sender_report(&data) {
+                                audio_last_sr_ntp_mid = ntp_mid;
+                                audio_last_sr_recv_at = Some(Instant::now());
+                                if audio_theirs_ssrc == 0 && sr_ssrc != 0 {
+                                    audio_theirs_ssrc = sr_ssrc;
+                                }
+                                if audio_stream_started && audio_rtcp_port != 0 && audio_theirs_ssrc != 0 && audio_ours_ssrc != 0 {
+                                    let dlsr = audio_last_sr_recv_at
+                                        .map(|t| (t.elapsed().as_secs_f64() * 65536.0).min(u32::MAX as f64) as u32)
+                                        .unwrap_or(0);
+                                    let block = ReportBlock {
+                                        source_ssrc: audio_theirs_ssrc,
+                                        fraction_lost: 0,
+                                        cumulative_lost: 0,
+                                        highest_seq: audio_highest_seq,
+                                        jitter: 0,
+                                        lsr: audio_last_sr_ntp_mid,
+                                        dlsr,
+                                    };
+                                    let pkt = build_rtcp_rr_sdes_remb(audio_ours_ssrc, block, "", 0);
+                                    router.send_udp(RECEIVER_AUDIO_PORT, audio_rtcp_port, &pkt);
+                                    COREDEVICE_AUDIO_RTCP_RR_SENT.fetch_add(1, Ordering::SeqCst);
+                                    last_audio_rtcp_at = Instant::now();
+                                }
+                            }
+                        } else if !gate_only && audio_stream_started {
+                            if let Some((seq, ssrc, aus)) = extract_coredevice_audio_aus(&data) {
+                                if audio_theirs_ssrc == 0 && ssrc != 0 {
+                                    audio_theirs_ssrc = ssrc;
+                                }
+                                audio_highest_seq = extend_seq(audio_highest_seq, seq);
+                                for au_bytes in aus {
+                                    let _ = iphone_link_audio::push_global_coredevice_audio_au(&au_bytes);
+                                }
+                                if !audio_first_pkt_notified {
+                                    audio_first_pkt_notified = true;
+                                    let pc_enabled = crate::mirror::is_coredevice_pc_audio_preferred();
+                                    let muted = iphone_link_audio::global_coredevice_audio_stats().muted;
+                                    if let Some(usages) = iphone_link_audio::global_zero_double_audio_guard()
+                                        .on_first_audio_packet(pc_enabled, muted)
+                                    {
+                                        let _ = dispatch_zero_double_audio_usages(usages);
+                                    }
+                                }
+                            }
+                        }
+                        continue;
+                    }
+                    CoreDeviceUdpChannel::Other => {
+                        continue;
+                    }
+                    CoreDeviceUdpChannel::Video => {}
                 }
                 if rtcp_port == 0 && sport != 0 {
                     rtcp_port = sport;
@@ -5148,6 +5712,29 @@ async fn run_physical_tunnel_display_async(
                 last_sr_ntp_mid,
                 last_sr_recv_at,
             );
+        }
+        if audio_stream_started
+            && audio_rtcp_port > 0
+            && audio_theirs_ssrc != 0
+            && audio_ours_ssrc != 0
+            && last_audio_rtcp_at.elapsed() >= Duration::from_millis(1000)
+        {
+            last_audio_rtcp_at = Instant::now();
+            let dlsr = audio_last_sr_recv_at
+                .map(|t| (t.elapsed().as_secs_f64() * 65536.0).min(u32::MAX as f64) as u32)
+                .unwrap_or(0);
+            let block = ReportBlock {
+                source_ssrc: audio_theirs_ssrc,
+                fraction_lost: 0,
+                cumulative_lost: 0,
+                highest_seq: audio_highest_seq,
+                jitter: 0,
+                lsr: audio_last_sr_ntp_mid,
+                dlsr,
+            };
+            let pkt = build_rtcp_rr_sdes_remb(audio_ours_ssrc, block, "", 0);
+            router.send_udp(RECEIVER_AUDIO_PORT, audio_rtcp_port, &pkt);
+            COREDEVICE_AUDIO_RTCP_RR_SENT.fetch_add(1, Ordering::SeqCst);
         }
 
         // Tahap 244 Pilar 2 — RTCP SR Liveness Guard for Static Screens (e.g. Apple Notes):
@@ -6180,6 +6767,7 @@ mod tests {
             read_timeout: Duration::from_secs(1),
             read_waker: Arc::new(Mutex::new(None)),
             write_waker: Arc::new(Mutex::new(None)),
+            rto_wake_at_ms: Arc::new(AtomicU64::new(0)),
             peer_closed: false,
             router_stopped: Arc::new(AtomicBool::new(false)),
         };
@@ -6821,6 +7409,7 @@ mod tests {
             read_timeout: Duration::from_secs(5),
             read_waker,
             write_waker: Arc::new(Mutex::new(None)),
+            rto_wake_at_ms: Arc::new(AtomicU64::new(0)),
             peer_closed: false,
             router_stopped: stopped,
         };
@@ -6889,6 +7478,7 @@ mod tests {
             read_timeout: Duration::from_secs(5),
             read_waker,
             write_waker: Arc::new(Mutex::new(None)),
+            rto_wake_at_ms: Arc::new(AtomicU64::new(0)),
             peer_closed: false,
             router_stopped: stopped,
         };
@@ -7004,6 +7594,7 @@ mod tests {
             read_timeout: Duration::from_secs(5),
             read_waker,
             write_waker,
+            rto_wake_at_ms: Arc::new(AtomicU64::new(0)),
             peer_closed: false,
             router_stopped: stopped,
         };
@@ -7377,5 +7968,277 @@ mod tests {
             false,
         );
         assert_eq!(pre_frame, "iPhone USB tidak ditemukan di usbmuxd.");
+    }
+
+    #[test]
+    fn test_tahap299_build_audio_offer_bplist_valid_header_and_viceroy() {
+        let (bplist, sid) =
+            build_audio_offer_bplist("11111111-2222-4333-8444-555555555555").unwrap();
+        assert!(bplist.starts_with(b"bplist00"), "must start with bplist00");
+        assert!(sid != 0);
+
+        let val = plist::from_bytes(&bplist).expect("audio offer must parse as valid binary plist");
+        let dict = val.as_dictionary().expect("audio offer root must be dict");
+        assert_eq!(
+            dict.get("avcMediaStreamNegotiatorMode")
+                .and_then(|v| v.as_signed_integer()),
+            Some(6),
+            "CoreDevice audio negotiator mode must equal 6"
+        );
+        assert_eq!(
+            dict.get("avcMediaStreamOptionCallID")
+                .and_then(|v| v.as_string()),
+            Some("11111111-2222-4333-8444-555555555555")
+        );
+        let blob_zlib = dict
+            .get("avcMediaStreamNegotiatorMediaBlob")
+            .and_then(|v| v.as_data())
+            .expect("media blob bytes");
+        let pb = zlib_unwrap_stored(blob_zlib).expect("valid zlib stored stream");
+        assert!(
+            pb.windows(b"Viceroy 1.7.0".len()).any(|w| w == b"Viceroy 1.7.0"),
+            "media blob protobuf must include Viceroy 1.7.0 user agent"
+        );
+    }
+
+    #[test]
+    fn test_tahap299_parse_audio_rtp_rfc3640_valid_and_malformed_packets() {
+        // 1. Valid RFC 3550 + RFC 3640 2-AU packet with 1 CSRC, X extension, and P padding
+        let mut pkt = vec![
+            0xB1, // V=2, P=1, X=1, CC=1
+            0x60, // PT=96
+            0x00, 0x07, // seq = 7
+            0x00, 0x00, 0x01, 0x00, // ts
+            0x12, 0x34, 0x56, 0x78, // ssrc
+            0xAA, 0xBB, 0xCC, 0xDD, // 1 CSRC
+            0xBE, 0xDE, 0x00, 0x01, // header ext profile + 1 word
+            0x11, 0x22, 0x33, 0x44, // ext word
+            0x00, 0x20, // AU-headers-length = 32 bits (2 headers)
+            ((3u16) << 3).to_be_bytes()[0],
+            ((3u16) << 3).to_be_bytes()[1],
+            ((2u16) << 3).to_be_bytes()[0],
+            ((2u16) << 3).to_be_bytes()[1],
+            0xDE, 0xAD, 0xBE, // AU 0 (3 bytes)
+            0xCA, 0xFE, // AU 1 (2 bytes)
+            0x00, 0x00, 0x03, // 3 padding bytes
+        ];
+        let aus = parse_audio_rtp_payload(&pkt).expect("valid RFC 3640 packet must parse");
+        assert_eq!(aus.len(), 2);
+        assert_eq!(aus[0], &[0xDE, 0xAD, 0xBE]);
+        assert_eq!(aus[1], &[0xCA, 0xFE]);
+
+        // 2. Malformed cases must return None cleanly without panicking
+        assert!(parse_audio_rtp_payload(&[]).is_none());
+        assert!(parse_audio_rtp_payload(&pkt[..8]).is_none());
+        // Bad version != 2
+        pkt[0] = 0x40;
+        assert!(parse_audio_rtp_payload(&pkt).is_none());
+        // Oversized AU length in RFC 3640 header
+        let mut bad_rfc3640 = vec![
+            0x80, 0x60, 0x00, 0x01, 0, 0, 0, 1, 0, 0, 0, 2,
+            0x00, 0x10, // 16 bits
+            ((100u16) << 3).to_be_bytes()[0],
+            ((100u16) << 3).to_be_bytes()[1],
+            0x01, 0x02,
+        ];
+        assert!(parse_audio_rtp_payload(&bad_rfc3640).is_none());
+        // Padding larger than packet
+        bad_rfc3640[0] = 0xA0; // P=1
+        *bad_rfc3640.last_mut().unwrap() = 200;
+        assert!(parse_audio_rtp_payload(&bad_rfc3640).is_none());
+    }
+
+    #[test]
+    fn test_tahap299_coredevice_udp_port_demux_50000_audio_vs_50001_video() {
+        assert_eq!(classify_coredevice_udp_port(50000), CoreDeviceUdpChannel::Audio);
+        assert_eq!(classify_coredevice_udp_port(50001), CoreDeviceUdpChannel::Video);
+        assert_eq!(classify_coredevice_udp_port(50002), CoreDeviceUdpChannel::Other);
+        assert_eq!(classify_coredevice_udp_port(0), CoreDeviceUdpChannel::Other);
+    }
+
+    #[test]
+    fn test_tahap299_cdtcp_rto_zwp_next_wakeup_duration_preserved() {
+        use tokio::io::AsyncWrite;
+
+        let wake_hits = Arc::new(AtomicU64::new(0));
+        let hits_clone = Arc::clone(&wake_hits);
+        unsafe fn rw_clone(ptr: *const ()) -> RawWaker {
+            let arc = Arc::from_raw(ptr as *const AtomicU64);
+            let dup = Arc::clone(&arc);
+            std::mem::forget(arc);
+            RawWaker::new(Arc::into_raw(dup) as *const (), &VTABLE)
+        }
+        unsafe fn rw_wake(ptr: *const ()) {
+            let arc = Arc::from_raw(ptr as *const AtomicU64);
+            arc.fetch_add(1, Ordering::SeqCst);
+        }
+        unsafe fn rw_wake_by_ref(ptr: *const ()) {
+            let arc = Arc::from_raw(ptr as *const AtomicU64);
+            arc.fetch_add(1, Ordering::SeqCst);
+            std::mem::forget(arc);
+        }
+        unsafe fn rw_drop(ptr: *const ()) {
+            drop(Arc::from_raw(ptr as *const AtomicU64));
+        }
+        static VTABLE: RawWakerVTable =
+            RawWakerVTable::new(rw_clone, rw_wake, rw_wake_by_ref, rw_drop);
+        let custom_waker = unsafe {
+            Waker::from_raw(RawWaker::new(Arc::into_raw(hits_clone) as *const (), &VTABLE))
+        };
+
+        let (tx_pkt, _rx_pkt) = mpsc::channel();
+        let (seg_tx, seg_rx) = mpsc::channel();
+        let read_waker = Arc::new(Mutex::new(None));
+        let write_waker = Arc::new(Mutex::new(None));
+        let rto_wake_at_ms = Arc::new(AtomicU64::new(0));
+        let routes: TcpRoutes = Arc::new(Mutex::new(HashMap::new()));
+        routes.lock().unwrap().insert(
+            (49201, 59010),
+            TcpRouteEntry {
+                tx: seg_tx,
+                read_waker: Arc::clone(&read_waker),
+                write_waker: Arc::clone(&write_waker),
+                rto_wake_at_ms: Arc::clone(&rto_wake_at_ms),
+            },
+        );
+
+        let conn = CdTcpConn {
+            src_ip: [0; 16],
+            dst_ip: [0; 16],
+            sport: 49201,
+            dport: 59010,
+            seq: 2000,
+            snd_una: 1500,
+            ack: 1,
+            peer_window_bytes: 0, // Zero-Window forces Poll::Pending + ZWP timer
+            peer_wscale: 0,
+            unacked: VecDeque::new(),
+            dup_ack_seq: 1500,
+            dup_ack_count: 0,
+            rto: Duration::from_millis(250),
+            zwp_last_at: None,
+            zwp_probes: 0,
+            tx_pkt,
+            tx_flush_barrier: None,
+            seg_rx,
+            rx_buf: Vec::new(),
+            ooo: BTreeMap::new(),
+            routes: Arc::clone(&routes),
+            read_timeout: Duration::from_secs(5),
+            read_waker,
+            write_waker,
+            rto_wake_at_ms: Arc::clone(&rto_wake_at_ms),
+            peer_closed: false,
+            router_stopped: Arc::new(AtomicBool::new(false)),
+        };
+
+        let mut rw = CdTcpRw::new(conn);
+        let mut cx = Context::from_waker(&custom_waker);
+        let poll = Pin::new(&mut rw).poll_write(&mut cx, b"DDI-PAYLOAD");
+        assert!(matches!(poll, Poll::Pending));
+        let deadline = rto_wake_at_ms.load(Ordering::Acquire);
+        assert!(
+            deadline > tcp_monotonic_ms().saturating_sub(1),
+            "CdTcpRw must record non-zero RTO/ZWP wakeup deadline (got {deadline})"
+        );
+        // Before deadline: must NOT wake prematurely
+        assert_eq!(poll_routes_for_expired_rto(&routes, deadline - 1), 0);
+        assert_eq!(wake_hits.load(Ordering::SeqCst), 0);
+        // At/after deadline: pump loop wakes custom waker immediately without Tokio timer help
+        assert_eq!(poll_routes_for_expired_rto(&routes, deadline + 1), 1);
+        assert_eq!(wake_hits.load(Ordering::SeqCst), 1);
+    }
+
+    #[test]
+    fn test_tahap304_rsd_port_extractor_handles_present_and_absent_pasteboard() {
+        let with_pb = XpcVal::Dict(vec![(
+            "Services".into(),
+            XpcVal::Dict(vec![
+                (
+                    "com.apple.coredevice.displayservice".into(),
+                    XpcVal::Dict(vec![("Port".into(), XpcVal::Uint64(51001))]),
+                ),
+                (
+                    "com.apple.coredevice.hid.indigo".into(),
+                    XpcVal::Dict(vec![("Port".into(), XpcVal::Uint64(51002))]),
+                ),
+                (
+                    "com.apple.coredevice.hid.universalhidservice".into(),
+                    XpcVal::Dict(vec![("Port".into(), XpcVal::Uint64(51003))]),
+                ),
+                (
+                    "com.apple.coredevice.pasteboardservice".into(),
+                    XpcVal::Dict(vec![("Port".into(), XpcVal::Uint64(51010))]),
+                ),
+                (
+                    "com.apple.mobile.notification_proxy.shim.remote".into(),
+                    XpcVal::Dict(vec![("Port".into(), XpcVal::Str("51011".into()))]),
+                ),
+            ]),
+        )]);
+        let ports_present = extract_rsd_service_ports(&with_pb);
+        assert_eq!(ports_present.disp_port, 51001);
+        assert_eq!(ports_present.indigo_port, 51002);
+        assert_eq!(ports_present.uhid_port, 51003);
+        assert_eq!(ports_present.pb_port, 51010);
+        assert_eq!(ports_present.np_port, 51011);
+
+        let without_pb = XpcVal::Dict(vec![(
+            "Services".into(),
+            XpcVal::Dict(vec![
+                (
+                    "com.apple.coredevice.displayservice".into(),
+                    XpcVal::Dict(vec![("Port".into(), XpcVal::Uint64(52001))]),
+                ),
+                (
+                    "com.apple.coredevice.hid.indigo".into(),
+                    XpcVal::Dict(vec![("Port".into(), XpcVal::Uint64(52002))]),
+                ),
+                (
+                    "com.apple.coredevice.hid.universalhidservice".into(),
+                    XpcVal::Dict(vec![("Port".into(), XpcVal::Uint64(52003))]),
+                ),
+            ]),
+        )]);
+        let ports_absent = extract_rsd_service_ports(&without_pb);
+        assert_eq!(ports_absent.disp_port, 52001);
+        assert_eq!(ports_absent.indigo_port, 52002);
+        assert_eq!(ports_absent.uhid_port, 52003);
+        assert_eq!(ports_absent.pb_port, 0);
+        assert_eq!(ports_absent.np_port, 0);
+
+        let router_stop = Arc::new(AtomicBool::new(true));
+        let dummy = Box::new(tokio::net::TcpStream::from_std(
+            std::net::TcpListener::bind("127.0.0.1:0")
+                .and_then(|l| {
+                    let a = l.local_addr()?;
+                    let c = std::net::TcpStream::connect(a)?;
+                    Ok(c)
+                })
+                .unwrap(),
+        ).unwrap());
+        let (router, _udp_rx) = CdTunnelRouter::new(
+            dummy,
+            Ipv6Addr::LOCALHOST,
+            Ipv6Addr::LOCALHOST,
+            58783,
+        );
+        let guard = crate::pasteboard::start_session_pasteboard_worker(
+            router,
+            0,
+            0,
+            false,
+            999_999,
+            router_stop,
+        );
+        assert_eq!(
+            crate::pasteboard::current_capability(),
+            crate::pasteboard::PasteboardCapability::Unsupported
+        );
+        drop(guard);
+        assert_eq!(
+            crate::pasteboard::current_capability(),
+            crate::pasteboard::PasteboardCapability::Idle
+        );
     }
 }

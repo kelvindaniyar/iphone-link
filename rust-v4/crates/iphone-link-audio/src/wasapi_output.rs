@@ -10,6 +10,15 @@ extern "system" {
     fn LoadLibraryW(lpLibFileName: *const u16) -> *mut c_void;
     fn GetProcAddress(hModule: *mut c_void, lpProcName: *const u8) -> *const c_void;
     fn FreeLibrary(hLibModule: *mut c_void) -> i32;
+    fn CreateEventW(
+        lpEventAttributes: *mut c_void,
+        bManualReset: i32,
+        bInitialState: i32,
+        lpName: *const u16,
+    ) -> *mut c_void;
+    fn SetEvent(hEvent: *mut c_void) -> i32;
+    fn WaitForSingleObject(hHandle: *mut c_void, dwMilliseconds: u32) -> u32;
+    fn CloseHandle(hObject: *mut c_void) -> i32;
 }
 
 pub type AvSetMmThreadCharacteristicsW = unsafe extern "system" fn(*const u16, *mut u32) -> *mut c_void;
@@ -31,10 +40,95 @@ const CLSCTX_ALL: u32 = 0x17;
 const E_RENDER: i32 = 0;
 const E_CONSOLE: i32 = 0;
 const AUDCLNT_SHAREMODE_SHARED: i32 = 0;
+pub const AUDCLNT_STREAMFLAGS_EVENTCALLBACK: u32 = 0x0004_0000;
 const AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM: u32 = 0x8000_0000;
 const AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY: u32 = 0x0800_0000;
+pub const AUDCLNT_E_DEVICE_INVALIDATED: i32 = 0x8889_0004u32 as i32;
+pub const AUDCLNT_E_SERVICE_NOT_RUNNING: i32 = 0x8889_0010u32 as i32;
+const WAIT_OBJECT_0: u32 = 0x0000_0000;
 const WAVE_FORMAT_PCM: u16 = 1;
 const DEFAULT_BUFFER_HNS_40MS: i64 = 400_000;
+
+/// Returns true when a WASAPI COM call indicates endpoint hot-swap or audio service restart.
+pub fn is_device_invalidated_hr(hr: i32) -> bool {
+    hr == AUDCLNT_E_DEVICE_INVALIDATED || hr == AUDCLNT_E_SERVICE_NOT_RUNNING
+}
+
+/// RAII guard boosting the calling render thread into Windows MMCSS `"Pro Audio"` priority
+/// so real-time audio rendering bypasses Windows 11 EcoQoS throttling.
+pub struct MmcssProAudioGuard {
+    h_avrt: *mut c_void,
+    mmcss_handle: *mut c_void,
+    av_revert: Option<AvRevertMmThreadCharacteristics>,
+}
+
+impl MmcssProAudioGuard {
+    pub fn enter() -> Self {
+        let avrt_name = to_wide("avrt.dll");
+        // SAFETY: Null-terminated UTF-16 module name `"avrt.dll"` is valid for `LoadLibraryW`.
+        let h_avrt = unsafe { LoadLibraryW(avrt_name.as_ptr()) };
+        if h_avrt.is_null() {
+            return Self {
+                h_avrt: std::ptr::null_mut(),
+                mmcss_handle: std::ptr::null_mut(),
+                av_revert: None,
+            };
+        }
+        // SAFETY: `h_avrt` is a valid module handle and export names are null-terminated ASCII.
+        let (av_set, av_revert) = unsafe {
+            let p_set = GetProcAddress(h_avrt, b"AvSetMmThreadCharacteristicsW\0".as_ptr());
+            let p_rev = GetProcAddress(h_avrt, b"AvRevertMmThreadCharacteristics\0".as_ptr());
+            let set_fn: Option<AvSetMmThreadCharacteristicsW> = if p_set.is_null() {
+                None
+            } else {
+                Some(std::mem::transmute(p_set))
+            };
+            let rev_fn: Option<AvRevertMmThreadCharacteristics> = if p_rev.is_null() {
+                None
+            } else {
+                Some(std::mem::transmute(p_rev))
+            };
+            (set_fn, rev_fn)
+        };
+        let mut mmcss_handle = std::ptr::null_mut();
+        if let Some(set_fn) = av_set {
+            let mut task_idx = 0u32;
+            let task_wide = to_wide("Pro Audio");
+            // SAFETY: `task_wide` is null-terminated UTF-16 `"Pro Audio"` and `task_idx` is valid stack storage.
+            mmcss_handle = unsafe { set_fn(task_wide.as_ptr(), &mut task_idx) };
+        }
+        Self {
+            h_avrt,
+            mmcss_handle,
+            av_revert,
+        }
+    }
+
+    pub fn is_active(&self) -> bool {
+        !self.mmcss_handle.is_null()
+    }
+}
+
+impl Drop for MmcssProAudioGuard {
+    fn drop(&mut self) {
+        if !self.mmcss_handle.is_null() {
+            if let Some(revert_fn) = self.av_revert {
+                // SAFETY: `self.mmcss_handle` was obtained from `AvSetMmThreadCharacteristicsW` on this thread.
+                unsafe {
+                    let _ = revert_fn(self.mmcss_handle);
+                }
+            }
+            self.mmcss_handle = std::ptr::null_mut();
+        }
+        if !self.h_avrt.is_null() {
+            // SAFETY: `self.h_avrt` was loaded by `Self::enter`.
+            unsafe {
+                FreeLibrary(self.h_avrt);
+            }
+            self.h_avrt = std::ptr::null_mut();
+        }
+    }
+}
 
 /// Win32 GUID layout compatible with COM `REFCLSID` / `REFIID`.
 #[repr(C)]
@@ -334,6 +428,8 @@ pub struct NativeWasapiRenderer {
     device: *mut c_void,
     audio_client: *mut c_void,
     render_client: *mut c_void,
+    event_handle: *mut c_void,
+    event_driven: bool,
     started: bool,
     virtual_null_sink: bool,
     buffer_frames: u32,
@@ -349,6 +445,47 @@ impl NativeWasapiRenderer {
     /// Opens the Windows default audio render endpoint in WASAPI Shared Mode (`48kHz 16-bit PCM` default)
     /// using `AUTOCONVERTPCM | SRC_DEFAULT_QUALITY`, falling back cleanly to a virtual null-sink if no endpoint exists.
     pub fn open_default_shared(sample_rate: u32, channels: u16) -> Result<Self, String> {
+        Self::open_default_shared_inner(sample_rate, channels, false)
+    }
+
+    /// Opens the Windows default audio render endpoint in event-driven WASAPI Shared Mode
+    /// (`AUDCLNT_STREAMFLAGS_EVENTCALLBACK` + `SetEventHandle`), falling back cleanly to a virtual null-sink if needed.
+    pub fn open_default_shared_event_driven(sample_rate: u32, channels: u16) -> Result<Self, String> {
+        Self::open_default_shared_inner(sample_rate, channels, true)
+    }
+
+    /// Creates a deterministic virtual null-sink without initializing Win32 COM (for headless/offline tests).
+    pub fn open_virtual_null_sink(sample_rate: u32, channels: u16, reason: &str) -> Self {
+        let rate = if sample_rate == 0 { 48000 } else { sample_rate };
+        let ch = if channels == 0 { 2 } else { channels };
+        Self {
+            h_ole32: std::ptr::null_mut(),
+            co_uninit: None,
+            com_owned: false,
+            h_avrt: std::ptr::null_mut(),
+            mmcss_handle: std::ptr::null_mut(),
+            av_revert: None,
+            enumerator: std::ptr::null_mut(),
+            device: std::ptr::null_mut(),
+            audio_client: std::ptr::null_mut(),
+            render_client: std::ptr::null_mut(),
+            event_handle: std::ptr::null_mut(),
+            event_driven: false,
+            started: true,
+            virtual_null_sink: true,
+            buffer_frames: (rate / 25).max(480),
+            sample_rate: rate,
+            channels: ch,
+            total_frames_written: 0,
+            init_detail: format!("VirtualNullSink ({reason})"),
+        }
+    }
+
+    fn open_default_shared_inner(
+        sample_rate: u32,
+        channels: u16,
+        use_event_callback: bool,
+    ) -> Result<Self, String> {
         let rate = if sample_rate == 0 { 48000 } else { sample_rate };
         let ch = if channels == 0 { 2 } else { channels };
 
@@ -393,6 +530,8 @@ impl NativeWasapiRenderer {
             device: std::ptr::null_mut(),
             audio_client: std::ptr::null_mut(),
             render_client: std::ptr::null_mut(),
+            event_handle: std::ptr::null_mut(),
+            event_driven: use_event_callback,
             started: false,
             virtual_null_sink: false,
             buffer_frames: (rate / 25).max(480),
@@ -444,42 +583,65 @@ impl NativeWasapiRenderer {
             return Ok(renderer);
         }
 
+        if let Err(reason) = renderer.init_endpoint_from_enumerator() {
+            renderer.activate_virtual_null_sink(reason);
+        }
+        Ok(renderer)
+    }
+
+    fn init_endpoint_from_enumerator(&mut self) -> Result<(), String> {
+        if self.enumerator.is_null() {
+            return Err("IMMDeviceEnumerator missing".to_string());
+        }
+        // SAFETY: `self.enumerator` is a live `IMMDeviceEnumerator` COM interface.
         let hr_dev = unsafe {
-            let vtbl = com_vtbl::<IMMDeviceEnumeratorVtbl>(renderer.enumerator);
+            let vtbl = com_vtbl::<IMMDeviceEnumeratorVtbl>(self.enumerator);
             (vtbl.get_default_audio_endpoint)(
-                renderer.enumerator,
+                self.enumerator,
                 E_RENDER,
                 E_CONSOLE,
-                &mut renderer.device,
+                &mut self.device,
             )
         };
-        if hr_dev < 0 || renderer.device.is_null() {
-            // Headless VM / no active playback endpoint -> deterministic virtual null-sink fallback
-            renderer.activate_virtual_null_sink(format_hr("No default audio render endpoint", hr_dev));
-            return Ok(renderer);
+        if hr_dev < 0 || self.device.is_null() {
+            return Err(format_hr("No default audio render endpoint", hr_dev));
         }
 
+        // SAFETY: `self.device` is a live `IMMDevice` COM interface.
         let hr_act = unsafe {
-            let vtbl = com_vtbl::<IMMDeviceVtbl>(renderer.device);
+            let vtbl = com_vtbl::<IMMDeviceVtbl>(self.device);
             (vtbl.activate)(
-                renderer.device,
+                self.device,
                 &IID_IAUDIO_CLIENT,
                 CLSCTX_ALL,
                 std::ptr::null_mut(),
-                &mut renderer.audio_client,
+                &mut self.audio_client,
             )
         };
-        if hr_act < 0 || renderer.audio_client.is_null() {
-            renderer.activate_virtual_null_sink(format_hr("IMMDevice::Activate(IAudioClient) failed", hr_act));
-            return Ok(renderer);
+        if hr_act < 0 || self.audio_client.is_null() {
+            return Err(format_hr("IMMDevice::Activate(IAudioClient) failed", hr_act));
         }
 
-        let wfx = WaveFormatEx::pcm_s16le(rate, ch);
-        let stream_flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+        let mut want_event = self.event_driven;
+        let mut created_event: *mut c_void = std::ptr::null_mut();
+        if want_event {
+            // SAFETY: Standard auto-reset unnamed Win32 event handle.
+            created_event = unsafe { CreateEventW(std::ptr::null_mut(), 0, 0, std::ptr::null()) };
+            if created_event.is_null() {
+                want_event = false;
+            }
+        }
+
+        let wfx = WaveFormatEx::pcm_s16le(self.sample_rate, self.channels);
+        let mut stream_flags = AUDCLNT_STREAMFLAGS_AUTOCONVERTPCM | AUDCLNT_STREAMFLAGS_SRC_DEFAULT_QUALITY;
+        if want_event {
+            stream_flags |= AUDCLNT_STREAMFLAGS_EVENTCALLBACK;
+        }
+        // SAFETY: `self.audio_client` is a valid `IAudioClient` and `wfx` is initialized on stack.
         let hr_init = unsafe {
-            let vtbl = com_vtbl::<IAudioClientVtbl>(renderer.audio_client);
+            let vtbl = com_vtbl::<IAudioClientVtbl>(self.audio_client);
             (vtbl.initialize)(
-                renderer.audio_client,
+                self.audio_client,
                 AUDCLNT_SHAREMODE_SHARED,
                 stream_flags,
                 DEFAULT_BUFFER_HNS_40MS,
@@ -489,45 +651,147 @@ impl NativeWasapiRenderer {
             )
         };
         if hr_init < 0 {
-            renderer.activate_virtual_null_sink(format_hr("IAudioClient::Initialize failed", hr_init));
-            return Ok(renderer);
+            if !created_event.is_null() {
+                // SAFETY: `created_event` was allocated by `CreateEventW` above.
+                unsafe {
+                    CloseHandle(created_event);
+                }
+            }
+            return Err(format_hr("IAudioClient::Initialize failed", hr_init));
+        }
+
+        if want_event && !created_event.is_null() {
+            // SAFETY: `self.audio_client` is initialized with `AUDCLNT_STREAMFLAGS_EVENTCALLBACK`
+            // and `created_event` is a valid auto-reset Win32 event handle.
+            let hr_ev = unsafe {
+                let vtbl = com_vtbl::<IAudioClientVtbl>(self.audio_client);
+                (vtbl.set_event_handle)(self.audio_client, created_event)
+            };
+            if hr_ev < 0 {
+                // SAFETY: `created_event` is owned by us and failed attachment.
+                unsafe {
+                    CloseHandle(created_event);
+                }
+                return Err(format_hr("IAudioClient::SetEventHandle failed", hr_ev));
+            }
+            self.event_handle = created_event;
+            self.event_driven = true;
         }
 
         let mut buf_frames = 0u32;
+        // SAFETY: `self.audio_client` is initialized and `buf_frames` is writable stack storage.
         let hr_bsz = unsafe {
-            let vtbl = com_vtbl::<IAudioClientVtbl>(renderer.audio_client);
-            (vtbl.get_buffer_size)(renderer.audio_client, &mut buf_frames)
+            let vtbl = com_vtbl::<IAudioClientVtbl>(self.audio_client);
+            (vtbl.get_buffer_size)(self.audio_client, &mut buf_frames)
         };
         if hr_bsz >= 0 && buf_frames > 0 {
-            renderer.buffer_frames = buf_frames;
+            self.buffer_frames = buf_frames;
         }
 
+        // SAFETY: `self.audio_client` is initialized and `render_client` receives `IAudioRenderClient`.
         let hr_svc = unsafe {
-            let vtbl = com_vtbl::<IAudioClientVtbl>(renderer.audio_client);
+            let vtbl = com_vtbl::<IAudioClientVtbl>(self.audio_client);
             (vtbl.get_service)(
-                renderer.audio_client,
+                self.audio_client,
                 &IID_IAUDIO_RENDER_CLIENT,
-                &mut renderer.render_client,
+                &mut self.render_client,
             )
         };
-        if hr_svc < 0 || renderer.render_client.is_null() {
-            renderer.activate_virtual_null_sink(format_hr("IAudioClient::GetService(IAudioRenderClient) failed", hr_svc));
-            return Ok(renderer);
+        if hr_svc < 0 || self.render_client.is_null() {
+            return Err(format_hr("IAudioClient::GetService(IAudioRenderClient) failed", hr_svc));
         }
 
-        let _ = renderer.start();
-        renderer.init_detail = format!(
-            "WASAPI Shared Active ({}Hz {}ch S16LE, buffer={} frames)",
-            rate, ch, renderer.buffer_frames
+        self.virtual_null_sink = false;
+        let _ = self.start();
+        self.init_detail = format!(
+            "WASAPI Shared{} Active ({}Hz {}ch S16LE, buffer={} frames)",
+            if self.event_driven && !self.event_handle.is_null() {
+                " Event"
+            } else {
+                ""
+            },
+            self.sample_rate,
+            self.channels,
+            self.buffer_frames
         );
-        Ok(renderer)
+        Ok(())
     }
 
-    fn activate_virtual_null_sink(&mut self, reason: String) {
+    /// Reopens the default WASAPI render endpoint after `AUDCLNT_E_DEVICE_INVALIDATED`.
+    pub fn reopen_default_shared(&mut self) -> Result<(), String> {
+        self.stop();
+        // SAFETY: Releasing owned COM pointers and Win32 event handle before re-acquiring endpoint.
         unsafe {
             com_release(&mut self.render_client);
             com_release(&mut self.audio_client);
             com_release(&mut self.device);
+            if !self.event_handle.is_null() {
+                CloseHandle(self.event_handle);
+                self.event_handle = std::ptr::null_mut();
+            }
+        }
+        if let Err(reason) = self.init_endpoint_from_enumerator() {
+            self.activate_virtual_null_sink(reason);
+        }
+        Ok(())
+    }
+
+    pub fn is_event_driven(&self) -> bool {
+        self.event_driven && !self.event_handle.is_null() && !self.virtual_null_sink
+    }
+
+    /// Waits for WASAPI buffer event or sleeps briefly on virtual null-sink.
+    pub fn wait_for_buffer_event(&self, timeout_ms: u32) -> bool {
+        if self.is_event_driven() {
+            // SAFETY: `self.event_handle` is a valid Win32 event handle owned by `Self`.
+            unsafe { WaitForSingleObject(self.event_handle, timeout_ms) == WAIT_OBJECT_0 }
+        } else {
+            std::thread::sleep(std::time::Duration::from_millis(u64::from(timeout_ms.clamp(1, 10))));
+            true
+        }
+    }
+
+    pub fn signal_event(&self) {
+        if !self.event_handle.is_null() {
+            // SAFETY: `self.event_handle` is a valid Win32 event handle owned by `Self`.
+            unsafe {
+                let _ = SetEvent(self.event_handle);
+            }
+        }
+    }
+
+    /// Returns writable frame headroom or raw HRESULT error on COM failure / device invalidation.
+    pub fn available_frames_hr(&mut self) -> Result<u32, i32> {
+        if self.virtual_null_sink || self.audio_client.is_null() {
+            return Ok((self.sample_rate / 100).max(480));
+        }
+        if !self.started {
+            if self.start().is_err() {
+                return Err(AUDCLNT_E_DEVICE_INVALIDATED);
+            }
+        }
+        let mut padding = 0u32;
+        // SAFETY: `self.audio_client` is a valid initialized `IAudioClient` interface.
+        let hr_pad = unsafe {
+            let vtbl = com_vtbl::<IAudioClientVtbl>(self.audio_client);
+            (vtbl.get_current_padding)(self.audio_client, &mut padding)
+        };
+        if hr_pad < 0 {
+            return Err(hr_pad);
+        }
+        Ok(self.buffer_frames.saturating_sub(padding))
+    }
+
+    fn activate_virtual_null_sink(&mut self, reason: String) {
+        // SAFETY: Releases owned COM interfaces and Win32 event handle before activating virtual null sink.
+        unsafe {
+            com_release(&mut self.render_client);
+            com_release(&mut self.audio_client);
+            com_release(&mut self.device);
+            if !self.event_handle.is_null() {
+                CloseHandle(self.event_handle);
+                self.event_handle = std::ptr::null_mut();
+            }
         }
         self.virtual_null_sink = true;
         self.init_detail = format!("VirtualNullSink ({reason})");
@@ -552,6 +816,7 @@ impl NativeWasapiRenderer {
 
     /// Stops the WASAPI `IAudioClient` stream if currently started.
     pub fn stop(&mut self) {
+        self.signal_event();
         if !self.virtual_null_sink && self.started && !self.audio_client.is_null() {
             unsafe {
                 let vtbl = com_vtbl::<IAudioClientVtbl>(self.audio_client);
@@ -561,9 +826,9 @@ impl NativeWasapiRenderer {
         self.started = false;
     }
 
-    /// Writes interleaved 16-bit signed PCM frames into `IAudioRenderClient` without blocking.
-    /// Returns the number of audio frames (each frame = `channels` i16 samples) consumed.
-    pub fn write_pcm_s16le(&mut self, samples: &[i16]) -> Result<usize, String> {
+    /// Writes interleaved 16-bit signed PCM frames into `IAudioRenderClient` without blocking,
+    /// returning raw HRESULT on COM errors so device invalidation (`0x8889_0004`) can trigger reopen.
+    pub fn write_pcm_s16le_hr(&mut self, samples: &[i16]) -> Result<usize, i32> {
         let ch = self.channels as usize;
         if ch == 0 || samples.len() < ch {
             return Ok(0);
@@ -574,17 +839,18 @@ impl NativeWasapiRenderer {
             return Ok(input_frames);
         }
 
-        if !self.started {
-            self.start()?;
+        if !self.started && self.start().is_err() {
+            return Err(AUDCLNT_E_DEVICE_INVALIDATED);
         }
 
         let mut padding = 0u32;
+        // SAFETY: `self.audio_client` is a valid initialized `IAudioClient`.
         let hr_pad = unsafe {
             let vtbl = com_vtbl::<IAudioClientVtbl>(self.audio_client);
             (vtbl.get_current_padding)(self.audio_client, &mut padding)
         };
         if hr_pad < 0 {
-            return Err(format_hr("IAudioClient::GetCurrentPadding failed", hr_pad));
+            return Err(hr_pad);
         }
 
         let avail_frames = self.buffer_frames.saturating_sub(padding);
@@ -594,27 +860,37 @@ impl NativeWasapiRenderer {
         }
 
         let mut data_ptr: *mut u8 = std::ptr::null_mut();
+        // SAFETY: `self.render_client` is valid and `frames_to_write <= avail_frames`.
         let hr_get = unsafe {
             let vtbl = com_vtbl::<IAudioRenderClientVtbl>(self.render_client);
             (vtbl.get_buffer)(self.render_client, frames_to_write, &mut data_ptr)
         };
         if hr_get < 0 || data_ptr.is_null() {
-            return Err(format_hr("IAudioRenderClient::GetBuffer failed", hr_get));
+            return Err(hr_get);
         }
 
         let sample_count = (frames_to_write as usize) * ch;
         let byte_count = sample_count * std::mem::size_of::<i16>();
+        // SAFETY: `data_ptr` has capacity for `frames_to_write` frames from `GetBuffer`
+        // and `samples` has at least `sample_count` elements.
         unsafe {
             std::ptr::copy_nonoverlapping(samples.as_ptr() as *const u8, data_ptr, byte_count);
             let vtbl = com_vtbl::<IAudioRenderClientVtbl>(self.render_client);
             let hr_rel = (vtbl.release_buffer)(self.render_client, frames_to_write, 0);
             if hr_rel < 0 {
-                return Err(format_hr("IAudioRenderClient::ReleaseBuffer failed", hr_rel));
+                return Err(hr_rel);
             }
         }
 
         self.total_frames_written += frames_to_write as u64;
         Ok(frames_to_write as usize)
+    }
+
+    /// Writes interleaved 16-bit signed PCM frames into `IAudioRenderClient` without blocking.
+    /// Returns the number of audio frames (each frame = `channels` i16 samples) consumed.
+    pub fn write_pcm_s16le(&mut self, samples: &[i16]) -> Result<usize, String> {
+        self.write_pcm_s16le_hr(samples)
+            .map_err(|hr| format_hr("WASAPI render failed", hr))
     }
 
     pub fn has_enumerator(&self) -> bool {
@@ -665,11 +941,17 @@ impl NativeWasapiRenderer {
 impl Drop for NativeWasapiRenderer {
     fn drop(&mut self) {
         self.stop();
+        // SAFETY: Releases owned COM interfaces, MMCSS handle, Win32 event handle, and DLLs once.
         unsafe {
             com_release(&mut self.render_client);
             com_release(&mut self.audio_client);
             com_release(&mut self.device);
             com_release(&mut self.enumerator);
+
+            if !self.event_handle.is_null() {
+                CloseHandle(self.event_handle);
+                self.event_handle = std::ptr::null_mut();
+            }
 
             if !self.mmcss_handle.is_null() {
                 if let Some(revert_fn) = self.av_revert {
@@ -801,5 +1083,13 @@ mod tests {
         let written = renderer.write_pcm_s16le(&silence).expect("write_pcm_s16le must succeed");
         assert!(written > 0 && written <= 480);
         assert_eq!(renderer.total_frames_written(), written as u64);
+    }
+
+    #[test]
+    fn test_tahap299_wasapi_device_invalidated_hr_detection() {
+        assert!(is_device_invalidated_hr(AUDCLNT_E_DEVICE_INVALIDATED));
+        assert!(is_device_invalidated_hr(AUDCLNT_E_SERVICE_NOT_RUNNING));
+        assert!(!is_device_invalidated_hr(0));
+        assert!(!is_device_invalidated_hr(-2147467259));
     }
 }

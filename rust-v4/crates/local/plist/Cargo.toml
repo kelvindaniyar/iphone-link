@@ -1,0 +1,7 @@
+[package]
+name = "plist"
+version = "1.8.0"
+edition = "2021"
+description = "Pure-std Apple XML plist parser and writer for iPhone Link Rust crates."
+
+[dependencies]

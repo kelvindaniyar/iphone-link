@@ -1,0 +1,10 @@
+[package]
+name = "serde"
+version = "1.0.215"
+edition = "2021"
+description = "Core serialization traits for iPhone Link Pure Rust workspace."
+
+[features]
+default = ["std"]
+std = []
+derive = []

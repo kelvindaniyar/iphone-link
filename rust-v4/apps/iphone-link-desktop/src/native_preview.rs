@@ -133,18 +133,32 @@ extern "system" {
 }
 
 struct User32Api {
-    register_class_ex_w: FnRegisterClassExW,
-    create_window_ex_w: FnCreateWindowExW,
-    destroy_window: FnDestroyWindow,
-    def_window_proc_w: FnDefWindowProcW,
-    get_client_rect: FnGetClientRect,
-    load_cursor_w: FnLoadCursorW,
-    peek_message_w: FnPeekMessageW,
-    translate_message: FnTranslateMessage,
-    dispatch_message_w: FnDispatchMessageW,
-    show_window: FnShowWindow,
-    set_window_pos: FnSetWindowPos,
-    system_parameters_info_w: FnSystemParametersInfoW,
+    register_class_ex_w: Option<FnRegisterClassExW>,
+    create_window_ex_w: Option<FnCreateWindowExW>,
+    destroy_window: Option<FnDestroyWindow>,
+    def_window_proc_w: Option<FnDefWindowProcW>,
+    get_client_rect: Option<FnGetClientRect>,
+    load_cursor_w: Option<FnLoadCursorW>,
+    peek_message_w: Option<FnPeekMessageW>,
+    translate_message: Option<FnTranslateMessage>,
+    dispatch_message_w: Option<FnDispatchMessageW>,
+    show_window: Option<FnShowWindow>,
+    set_window_pos: Option<FnSetWindowPos>,
+    system_parameters_info_w: Option<FnSystemParametersInfoW>,
+}
+
+unsafe fn load_proc_opt<T: Copy>(h_mod: *mut c_void, sym: &[u8]) -> Option<T> {
+    const { assert!(std::mem::size_of::<T>() == std::mem::size_of::<*mut c_void>()); }
+    if h_mod.is_null() {
+        return None;
+    }
+    let p = GetProcAddress(h_mod, sym.as_ptr() as *const i8);
+    if p.is_null() {
+        None
+    } else {
+        // SAFETY: `p` is verified non-null and exported by `h_mod` with matching `system` ABI type `T`.
+        Some(std::mem::transmute_copy::<*mut c_void, T>(&p))
+    }
 }
 
 fn user32_api() -> &'static User32Api {
@@ -152,20 +166,19 @@ fn user32_api() -> &'static User32Api {
     API.get_or_init(|| unsafe {
         let u32_w = to_wide("user32.dll");
         let h = LoadLibraryW(u32_w.as_ptr());
-        let get = |name: &[u8]| GetProcAddress(h, name.as_ptr() as *const i8);
         User32Api {
-            register_class_ex_w: std::mem::transmute(get(b"RegisterClassExW\0")),
-            create_window_ex_w: std::mem::transmute(get(b"CreateWindowExW\0")),
-            destroy_window: std::mem::transmute(get(b"DestroyWindow\0")),
-            def_window_proc_w: std::mem::transmute(get(b"DefWindowProcW\0")),
-            get_client_rect: std::mem::transmute(get(b"GetClientRect\0")),
-            load_cursor_w: std::mem::transmute(get(b"LoadCursorW\0")),
-            peek_message_w: std::mem::transmute(get(b"PeekMessageW\0")),
-            translate_message: std::mem::transmute(get(b"TranslateMessage\0")),
-            dispatch_message_w: std::mem::transmute(get(b"DispatchMessageW\0")),
-            show_window: std::mem::transmute(get(b"ShowWindow\0")),
-            set_window_pos: std::mem::transmute(get(b"SetWindowPos\0")),
-            system_parameters_info_w: std::mem::transmute(get(b"SystemParametersInfoW\0")),
+            register_class_ex_w: load_proc_opt(h, b"RegisterClassExW\0"),
+            create_window_ex_w: load_proc_opt(h, b"CreateWindowExW\0"),
+            destroy_window: load_proc_opt(h, b"DestroyWindow\0"),
+            def_window_proc_w: load_proc_opt(h, b"DefWindowProcW\0"),
+            get_client_rect: load_proc_opt(h, b"GetClientRect\0"),
+            load_cursor_w: load_proc_opt(h, b"LoadCursorW\0"),
+            peek_message_w: load_proc_opt(h, b"PeekMessageW\0"),
+            translate_message: load_proc_opt(h, b"TranslateMessage\0"),
+            dispatch_message_w: load_proc_opt(h, b"DispatchMessageW\0"),
+            show_window: load_proc_opt(h, b"ShowWindow\0"),
+            set_window_pos: load_proc_opt(h, b"SetWindowPos\0"),
+            system_parameters_info_w: load_proc_opt(h, b"SystemParametersInfoW\0"),
         }
     })
 }
@@ -481,7 +494,9 @@ unsafe extern "system" fn preview_host_wndproc(
             }
             WM_CLOSE => {
                 st.closed.store(true, Ordering::SeqCst);
-                let _ = (user32_api().destroy_window)(hwnd);
+                if let Some(destroy_fn) = user32_api().destroy_window {
+                    let _ = destroy_fn(hwnd);
+                }
                 return 0;
             }
             WM_DESTROY => {
@@ -492,7 +507,11 @@ unsafe extern "system" fn preview_host_wndproc(
             _ => {}
         }
     }
-    (user32_api().def_window_proc_w)(hwnd, msg, wparam, lparam)
+    if let Some(def_fn) = user32_api().def_window_proc_w {
+        def_fn(hwnd, msg, wparam, lparam)
+    } else {
+        0
+    }
 }
 
 fn ensure_preview_host_class() {
@@ -500,6 +519,11 @@ fn ensure_preview_host_class() {
     ONCE.call_once(|| unsafe {
         let u32_api = user32_api();
         let cls_w = to_wide("iPhoneLinkNativePreviewHost");
+        let h_cursor = if let Some(load_cur) = u32_api.load_cursor_w {
+            load_cur(0, IDC_ARROW as *const u16)
+        } else {
+            0
+        };
         let wc = HostWndClassExW {
             cb_size: std::mem::size_of::<HostWndClassExW>() as u32,
             style: CS_HREDRAW | CS_VREDRAW,
@@ -508,13 +532,15 @@ fn ensure_preview_host_class() {
             cb_wnd_extra: 0,
             h_instance: GetModuleHandleW(std::ptr::null()) as isize,
             h_icon: 0,
-            h_cursor: (u32_api.load_cursor_w)(0, IDC_ARROW as *const u16),
+            h_cursor,
             hbr_background: 0,
             lpsz_menu_name: std::ptr::null(),
             lpsz_class_name: cls_w.as_ptr(),
             h_icon_sm: 0,
         };
-        let _ = (u32_api.register_class_ex_w)(&wc);
+        if let Some(reg_fn) = u32_api.register_class_ex_w {
+            let _ = reg_fn(&wc);
+        }
     });
 }
 
@@ -566,13 +592,16 @@ pub fn run_native_video_preview(
         right: 1920,
         bottom: 1040,
     };
-    unsafe {
-        let _ = (u32_api.system_parameters_info_w)(
-            SPI_GETWORKAREA,
-            0,
-            &mut work_rc as *mut Rect as *mut c_void,
-            0,
-        );
+    if let Some(spi_fn) = u32_api.system_parameters_info_w {
+        // SAFETY: `spi_fn` is non-null verified by `load_proc_opt`, and `work_rc` is stack-allocated.
+        unsafe {
+            let _ = spi_fn(
+                SPI_GETWORKAREA,
+                0,
+                &mut work_rc as *mut Rect as *mut c_void,
+                0,
+            );
+        }
     }
     let work_w = (work_rc.right - work_rc.left).max(400);
     let work_h = (work_rc.bottom - work_rc.top).max(480);
@@ -580,21 +609,26 @@ pub fn run_native_video_preview(
     let win_h = 820i32.min(work_h - 16);
     let win_x = work_rc.left + ((work_w - win_w) / 2).max(0);
     let win_y = work_rc.top + ((work_h - win_h) / 2).max(0);
-    let host_hwnd = unsafe {
-        (u32_api.create_window_ex_w)(
-            0,
-            cls_w.as_ptr(),
-            title_w.as_ptr(),
-            WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
-            win_x,
-            win_y,
-            win_w,
-            win_h,
-            0,
-            0,
-            GetModuleHandleW(std::ptr::null()) as isize,
-            std::ptr::null_mut(),
-        )
+    let host_hwnd = if let Some(create_fn) = u32_api.create_window_ex_w {
+        // SAFETY: `create_fn` is verified non-null and UTF-16 class/title buffers live across call.
+        unsafe {
+            create_fn(
+                0,
+                cls_w.as_ptr(),
+                title_w.as_ptr(),
+                WS_OVERLAPPEDWINDOW | WS_CLIPCHILDREN,
+                win_x,
+                win_y,
+                win_w,
+                win_h,
+                0,
+                0,
+                GetModuleHandleW(std::ptr::null()) as isize,
+                std::ptr::null_mut(),
+            )
+        }
+    } else {
+        0
     };
     if host_hwnd == 0 {
         mirror::register_native_video_sink(None);
@@ -604,22 +638,29 @@ pub fn run_native_video_preview(
     }
     unsafe {
         SetWindowLongPtrW(host_hwnd, GWLP_USERDATA, host_state_raw as isize);
-        let _ = (u32_api.show_window)(host_hwnd, SW_SHOWNORMAL);
-        let _ = (u32_api.set_window_pos)(
-            host_hwnd,
-            0,
-            win_x,
-            win_y,
-            win_w,
-            win_h,
-            SWP_NOZORDER | SWP_SHOWWINDOW,
-        );
+        if let Some(show_fn) = u32_api.show_window {
+            let _ = show_fn(host_hwnd, SW_SHOWNORMAL);
+        }
+        if let Some(pos_fn) = u32_api.set_window_pos {
+            let _ = pos_fn(
+                host_hwnd,
+                0,
+                win_x,
+                win_y,
+                win_w,
+                win_h,
+                SWP_NOZORDER | SWP_SHOWWINDOW,
+            );
+        }
     }
     apply_dark_titlebar(host_hwnd);
 
     let mut rc = Rect::default();
-    unsafe {
-        let _ = (u32_api.get_client_rect)(host_hwnd, &mut rc);
+    if let Some(rect_fn) = u32_api.get_client_rect {
+        // SAFETY: `rect_fn` is verified non-null and `host_hwnd` is a valid HWND.
+        unsafe {
+            let _ = rect_fn(host_hwnd, &mut rc);
+        }
     }
     let init_w = (rc.right - rc.left).max(16) as u32;
     let init_h = (rc.bottom - rc.top).max(16) as u32;
@@ -630,7 +671,9 @@ pub fn run_native_video_preview(
             eprintln!("LiveVideoHwnd init failed: {e}");
             unsafe {
                 SetWindowLongPtrW(host_hwnd, GWLP_USERDATA, 0);
-                let _ = (u32_api.destroy_window)(host_hwnd);
+                if let Some(destroy_fn) = u32_api.destroy_window {
+                    let _ = destroy_fn(host_hwnd);
+                }
                 drop(Arc::from_raw(host_state_raw));
             }
             mirror::register_native_video_sink(None);
@@ -850,15 +893,22 @@ pub fn run_native_video_preview(
     let mut last_present_at = Instant::now();
 
     while !host_state.closed.load(Ordering::Relaxed) {
-        unsafe {
-            let mut msg = WinMsg::default();
-            while (u32_api.peek_message_w)(&mut msg, 0, 0, 0, PM_REMOVE) != 0 {
-                if msg.message == WM_QUIT {
-                    host_state.closed.store(true, Ordering::SeqCst);
-                    break;
+        if let Some(peek_fn) = u32_api.peek_message_w {
+            // SAFETY: `peek_fn` is verified non-null and `msg` is stack-allocated.
+            unsafe {
+                let mut msg = WinMsg::default();
+                while peek_fn(&mut msg, 0, 0, 0, PM_REMOVE) != 0 {
+                    if msg.message == WM_QUIT {
+                        host_state.closed.store(true, Ordering::SeqCst);
+                        break;
+                    }
+                    if let Some(tr_fn) = u32_api.translate_message {
+                        let _ = tr_fn(&msg);
+                    }
+                    if let Some(disp_fn) = u32_api.dispatch_message_w {
+                        let _ = disp_fn(&msg);
+                    }
                 }
-                let _ = (u32_api.translate_message)(&msg);
-                let _ = (u32_api.dispatch_message_w)(&msg);
             }
         }
         if host_state.closed.load(Ordering::Relaxed) {
@@ -921,7 +971,9 @@ pub fn run_native_video_preview(
     drop(view);
     unsafe {
         SetWindowLongPtrW(host_hwnd, GWLP_USERDATA, 0);
-        let _ = (u32_api.destroy_window)(host_hwnd);
+        if let Some(destroy_fn) = u32_api.destroy_window {
+            let _ = destroy_fn(host_hwnd);
+        }
         drop(Arc::from_raw(host_state_raw));
     }
     server.stop();

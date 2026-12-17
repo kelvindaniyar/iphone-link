@@ -91,6 +91,8 @@ impl Default for NativeInputConfig {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum GlobalShortcutAction {
     ToggleKeyboard,
+    NavHome,
+    NavRecent,
     CopyOcr,
     PastePcText,
     GrabLink,
@@ -108,6 +110,8 @@ pub enum GlobalShortcutAction {
 pub fn resolve_global_shortcut(vk: u16, ctrl: bool, alt: bool, _shift: bool) -> Option<GlobalShortcutAction> {
     if ctrl && !alt {
         return match vk {
+            0x31 => Some(GlobalShortcutAction::NavHome),             // Ctrl+1
+            0x32 => Some(GlobalShortcutAction::NavRecent),           // Ctrl+2
             0x4B => Some(GlobalShortcutAction::ToggleKeyboard),      // Ctrl+K
             0x43 => Some(GlobalShortcutAction::IosCmd("copy")),        // Ctrl+C -> Cmd+C
             0x56 => Some(GlobalShortcutAction::IosCmd("paste")),       // Ctrl+V -> Cmd+V
@@ -139,7 +143,7 @@ pub fn resolve_global_shortcut(vk: u16, ctrl: bool, alt: bool, _shift: bool) -> 
 pub fn resolve_slint_shortcut(text: &str, ctrl: bool, alt: bool) -> Option<GlobalShortcutAction> {
     let ch = text.chars().next()?;
     let upper = ch.to_ascii_uppercase();
-    if upper.is_ascii_uppercase() {
+    if upper.is_ascii_uppercase() || upper.is_ascii_digit() {
         resolve_global_shortcut(upper as u16, ctrl, alt, false)
     } else {
         None
@@ -1228,12 +1232,14 @@ impl NativeInputRouter {
             return;
         }
         if let GlobalShortcutAction::IosCmd(cmd_name) = action {
-            if !mirror::is_airplay_standalone_no_hid_active() {
-                if let Some(steps) = generate_ios_shortcut_steps(cmd_name) {
-                    let _ = dispatch_physical_key_steps(&steps);
+            if !matches!(cmd_name, "copy" | "paste") {
+                if !mirror::is_airplay_standalone_no_hid_active() {
+                    if let Some(steps) = generate_ios_shortcut_steps(cmd_name) {
+                        let _ = dispatch_physical_key_steps(&steps);
+                    }
                 }
+                return;
             }
-            return;
         }
         if let Ok(guard) = self.shortcut_tx.lock() {
             if let Some(ref tx) = *guard {
@@ -2071,5 +2077,28 @@ mod tests {
             d30 < d65 && d65 < d100 && d100 < d140,
             "Horizontal swipe distances must scale cleanly: 30({d30:.1}) < 65({d65:.1}) < 100({d100:.1}) < 140({d140:.1})"
         );
+    }
+
+    #[test]
+    fn test_tahap299_ctrl_1_home_and_ctrl_2_recent_slint_and_vk() {
+        assert_eq!(
+            resolve_global_shortcut(0x31, true, false, false),
+            Some(GlobalShortcutAction::NavHome)
+        );
+        assert_eq!(
+            resolve_global_shortcut(0x32, true, false, false),
+            Some(GlobalShortcutAction::NavRecent)
+        );
+        assert_eq!(
+            resolve_slint_shortcut("1", true, false),
+            Some(GlobalShortcutAction::NavHome)
+        );
+        assert_eq!(
+            resolve_slint_shortcut("2", true, false),
+            Some(GlobalShortcutAction::NavRecent)
+        );
+        assert_eq!(resolve_global_shortcut(0x31, false, false, false), None);
+        assert_eq!(resolve_global_shortcut(0x31, true, true, false), None);
+        assert_eq!(resolve_slint_shortcut("1", false, true), None);
     }
 }

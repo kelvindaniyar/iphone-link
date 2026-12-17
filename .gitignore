@@ -55,3 +55,15 @@ rust-v4/.cargo/
 rust-v4/vendor/
 *.dpapi
 
+# Private Release Drafts, Identity, Env & Media Locks (Tahap 308)
+LAPORAN_PROGRESS.md
+airplay_identity.json
+.env
+.env.*
+*.env
+*.pem
+*.key
+*.p12
+*.pfx
+*.mp4
+

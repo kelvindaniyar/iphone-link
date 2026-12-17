@@ -8,16 +8,28 @@
 
 use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, VecDeque};
-use std::ffi::c_void;
+use std::ffi::{c_void, OsString};
 use std::fs;
-use std::os::windows::ffi::OsStrExt;
+use std::net::Ipv4Addr;
+use std::os::windows::ffi::{OsStrExt, OsStringExt};
 use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::sync::atomic::{AtomicBool, AtomicI32, AtomicU32, Ordering};
 use std::sync::{mpsc, Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
+use iphone_link_apple::localsend::{
+    self, ActiveRequestAbortSlot, LocalSendPeer, LocalSendProgressEvent, LocalSendReceiverConfig,
+    LocalSendReceiverHandle, LocalSendReceiverStatus, LocalSendTransferDirection,
+    LocalSendTransferProgress, LocalSendUploadFile, LOCALSEND_DEFAULT_PORT,
+};
+use iphone_link_apple::pasteboard::{
+    self, PasteboardCapability, PasteboardEvent, PasteboardPayload,
+};
 use iphone_link_apple::{airplay, connection, hid, mirror};
+use crate::clipboard_bridge::{
+    self, ClipboardEchoGuard, ClipboardListenerHandle, ClipboardReadError,
+};
 use iphone_link_video::d3d11_context::LiveD3d11Gpu;
 use iphone_link_video::mf_decoder::{
     build_synthetic_h264_ipcm_idr, build_synthetic_h264_p_skip_avcc_sample,
@@ -1176,7 +1188,11 @@ const WM_SYSKEYDOWN: u32 = 0x0104;
 const WM_SYSKEYUP: u32 = 0x0105;
 const WM_SYSCHAR: u32 = 0x0106;
 const WM_KILLFOCUS: u32 = 0x0008;
+const WM_COPYGLOBALDATA: u32 = 0x0049;
+const WM_COPYDATA: u32 = 0x004A;
 const WM_EXITSIZEMOVE: u32 = 0x0232;
+const WM_DROPFILES: u32 = 0x0233;
+const MSGFLT_ALLOW: u32 = 1;
 const HTCLIENT: isize = 1;
 const HTCAPTION: isize = 2;
 const IDC_ARROW: usize = 32512;
@@ -1247,6 +1263,100 @@ struct WindowCompositionAttribData {
     cb_data: usize,
 }
 
+#[repr(C)]
+struct ChangeFilterStruct {
+    cb_size: u32,
+    ext_status: u32,
+}
+
+#[repr(C)]
+#[derive(Default)]
+struct SystemTimeW {
+    w_year: u16,
+    w_month: u16,
+    w_day_of_week: u16,
+    w_day: u16,
+    w_hour: u16,
+    w_minute: u16,
+    w_second: u16,
+    w_milliseconds: u16,
+}
+
+#[repr(C)]
+pub(crate) struct OpenFileNameW {
+    pub l_struct_size: u32,
+    pub hwnd_owner: isize,
+    pub h_instance: isize,
+    pub lpstr_filter: *const u16,
+    pub lpstr_custom_filter: *mut u16,
+    pub n_max_cust_filter: u32,
+    pub n_filter_index: u32,
+    pub lpstr_file: *mut u16,
+    pub n_max_file: u32,
+    pub lpstr_file_title: *mut u16,
+    pub n_max_file_title: u32,
+    pub lpstr_initial_dir: *const u16,
+    pub lpstr_title: *const u16,
+    pub flags: u32,
+    pub n_file_offset: u16,
+    pub n_file_extension: u16,
+    pub lpstr_def_ext: *const u16,
+    pub l_cust_data: isize,
+    pub lpfn_hook: usize,
+    pub lp_template_name: *const u16,
+    pub pv_reserved: *mut c_void,
+    pub dw_reserved: u32,
+    pub flags_ex: u32,
+}
+
+const OFN_NOCHANGEDIR: u32 = 0x0000_0008;
+const OFN_ALLOWMULTISELECT: u32 = 0x0000_0200;
+const OFN_PATHMUSTEXIST: u32 = 0x0000_0800;
+const OFN_FILEMUSTEXIST: u32 = 0x0000_1000;
+const OFN_EXPLORER: u32 = 0x0008_0000;
+const COINIT_APARTMENTTHREADED: u32 = 0x2;
+const COINIT_DISABLE_OLE1DDE: u32 = 0x4;
+const CLSCTX_INPROC_SERVER: u32 = 0x1;
+const FOS_NOCHANGEDIR: u32 = 0x0000_0008;
+const FOS_PICKFOLDERS: u32 = 0x0000_0020;
+const FOS_FORCEFILESYSTEM: u32 = 0x0000_0040;
+const FOS_PATHMUSTEXIST: u32 = 0x0000_0800;
+const SIGDN_FILESYSPATH: u32 = 0x8005_8000;
+
+#[repr(C)]
+#[derive(Clone, Copy)]
+struct WinGuid {
+    data1: u32,
+    data2: u16,
+    data3: u16,
+    data4: [u8; 8],
+}
+
+const FOLDERID_DOWNLOADS: WinGuid = WinGuid {
+    data1: 0x374DE290,
+    data2: 0x123F,
+    data3: 0x4565,
+    data4: [0x91, 0x64, 0x39, 0xC4, 0x92, 0x5E, 0x46, 0x7B],
+};
+const CLSID_FILE_OPEN_DIALOG: WinGuid = WinGuid {
+    data1: 0xDC1C5A9C,
+    data2: 0xE88A,
+    data3: 0x4DDE,
+    data4: [0xA5, 0xA1, 0x60, 0xF8, 0x2A, 0x20, 0xAE, 0xF7],
+};
+const IID_IFILE_OPEN_DIALOG: WinGuid = WinGuid {
+    data1: 0xD57C7288,
+    data2: 0xD4AD,
+    data3: 0x4768,
+    data4: [0xBE, 0x02, 0x9D, 0x96, 0x95, 0x32, 0xD9, 0x60],
+};
+const IID_ISHELL_ITEM: WinGuid = WinGuid {
+    data1: 0x43826D1E,
+    data2: 0xE718,
+    data3: 0x42EE,
+    data4: [0xBC, 0x55, 0xA1, 0xE2, 0x61, 0xC3, 0x7B, 0xFE],
+};
+
 #[link(name = "kernel32")]
 extern "system" {
     fn LoadLibraryW(lpLibFileName: *const u16) -> *mut c_void;
@@ -1290,35 +1400,86 @@ type FnSetWindowCompositionAttribute =
 type FnDwmSetWindowAttribute =
     unsafe extern "system" fn(isize, u32, *const c_void, u32) -> i32;
 type FnSetAppUserModelId = unsafe extern "system" fn(*const u16) -> i32;
+type FnDragAcceptFiles = unsafe extern "system" fn(isize, i32);
+type FnDragQueryFileW = unsafe extern "system" fn(usize, u32, *mut u16, u32) -> u32;
+type FnDragFinish = unsafe extern "system" fn(usize);
+type FnChangeWindowMessageFilterEx =
+    unsafe extern "system" fn(isize, u32, u32, *mut ChangeFilterStruct) -> i32;
+type FnGetOpenFileNameW = unsafe extern "system" fn(*mut OpenFileNameW) -> i32;
+type FnCoInitializeEx = unsafe extern "system" fn(*mut c_void, u32) -> i32;
+type FnCoUninitialize = unsafe extern "system" fn();
+type FnCoCreateInstance = unsafe extern "system" fn(
+    *const WinGuid,
+    *mut c_void,
+    u32,
+    *const WinGuid,
+    *mut *mut c_void,
+) -> i32;
+type FnCoTaskMemFree = unsafe extern "system" fn(*mut c_void);
+type FnSHGetKnownFolderPath =
+    unsafe extern "system" fn(*const WinGuid, u32, *mut c_void, *mut *mut u16) -> i32;
+type FnSHCreateItemFromParsingName = unsafe extern "system" fn(
+    *const u16,
+    *mut c_void,
+    *const WinGuid,
+    *mut *mut c_void,
+) -> i32;
+type FnGetLocalTime = unsafe extern "system" fn(*mut SystemTimeW);
 
 struct NativeWin32Api {
-    get_window_long_w: FnGetWindowLongW,
-    set_window_long_w: FnSetWindowLongW,
-    get_window_rect: FnGetWindowRect,
-    get_client_rect: FnGetClientRect,
-    set_window_pos: FnSetWindowPos,
-    show_window: FnShowWindow,
+    get_window_long_w: Option<FnGetWindowLongW>,
+    set_window_long_w: Option<FnSetWindowLongW>,
+    get_window_rect: Option<FnGetWindowRect>,
+    get_client_rect: Option<FnGetClientRect>,
+    set_window_pos: Option<FnSetWindowPos>,
+    show_window: Option<FnShowWindow>,
     #[allow(dead_code)]
-    is_window_visible: FnIsWindowVisible,
-    system_parameters_info_w: FnSystemParametersInfoW,
+    is_window_visible: Option<FnIsWindowVisible>,
+    system_parameters_info_w: Option<FnSystemParametersInfoW>,
     get_dpi_for_window: Option<FnGetDpiForWindow>,
     get_dpi_for_system: Option<FnGetDpiForSystem>,
     shell_execute_w: Option<FnShellExecuteW>,
-    monitor_from_window: FnMonitorFromWindow,
-    get_monitor_info_w: FnGetMonitorInfoW,
-    post_message_w: FnPostMessageW,
-    send_message_w: FnSendMessageW,
-    load_image_w: FnLoadImageW,
-    screen_to_client: FnScreenToClient,
-    load_cursor_w: FnLoadCursorW,
-    set_cursor: FnSetCursor,
-    get_key_state: FnGetKeyState,
+    monitor_from_window: Option<FnMonitorFromWindow>,
+    get_monitor_info_w: Option<FnGetMonitorInfoW>,
+    post_message_w: Option<FnPostMessageW>,
+    send_message_w: Option<FnSendMessageW>,
+    load_image_w: Option<FnLoadImageW>,
+    screen_to_client: Option<FnScreenToClient>,
+    load_cursor_w: Option<FnLoadCursorW>,
+    set_cursor: Option<FnSetCursor>,
+    get_key_state: Option<FnGetKeyState>,
     set_window_subclass: Option<FnSetWindowSubclass>,
     def_subclass_proc: Option<FnDefSubclassProc>,
     remove_window_subclass: Option<FnRemoveWindowSubclass>,
     set_window_composition_attribute: Option<FnSetWindowCompositionAttribute>,
     dwm_set_window_attribute: Option<FnDwmSetWindowAttribute>,
     set_app_user_model_id: Option<FnSetAppUserModelId>,
+    drag_accept_files: Option<FnDragAcceptFiles>,
+    drag_query_file_w: Option<FnDragQueryFileW>,
+    drag_finish: Option<FnDragFinish>,
+    change_window_message_filter_ex: Option<FnChangeWindowMessageFilterEx>,
+    get_open_file_name_w: Option<FnGetOpenFileNameW>,
+    co_initialize_ex: Option<FnCoInitializeEx>,
+    co_uninitialize: Option<FnCoUninitialize>,
+    co_create_instance: Option<FnCoCreateInstance>,
+    co_task_mem_free: Option<FnCoTaskMemFree>,
+    sh_get_known_folder_path: Option<FnSHGetKnownFolderPath>,
+    sh_create_item_from_parsing_name: Option<FnSHCreateItemFromParsingName>,
+    get_local_time: Option<FnGetLocalTime>,
+}
+
+unsafe fn load_win32_proc_opt<T: Copy>(h_mod: *mut c_void, sym: &[u8]) -> Option<T> {
+    const { assert!(std::mem::size_of::<T>() == std::mem::size_of::<*mut c_void>()); }
+    if h_mod.is_null() {
+        return None;
+    }
+    let ptr = GetProcAddress(h_mod, sym.as_ptr() as *const i8);
+    if ptr.is_null() {
+        None
+    } else {
+        // SAFETY: `ptr` is verified non-null and exported by `h_mod` with matching `system` ABI type `T`.
+        Some(std::mem::transmute_copy::<*mut c_void, T>(&ptr))
+    }
 }
 
 fn to_wide(s: &str) -> Vec<u16> {
@@ -1336,103 +1497,64 @@ fn win32() -> &'static NativeWin32Api {
         let h_dwm = LoadLibraryW(dwm_w.as_ptr());
         let sh_w = to_wide("shell32.dll");
         let h_sh = LoadLibraryW(sh_w.as_ptr());
-
-        let get_u32 = |name: &[u8]| GetProcAddress(h_u32, name.as_ptr() as *const i8);
-        let get_cc = |name: &[u8]| {
-            if h_comctl.is_null() {
-                std::ptr::null_mut()
-            } else {
-                GetProcAddress(h_comctl, name.as_ptr() as *const i8)
-            }
-        };
-        let p_dpi = get_u32(b"GetDpiForWindow\0");
-        let p_sys_dpi = get_u32(b"GetDpiForSystem\0");
-        let p_swca = get_u32(b"SetWindowCompositionAttribute\0");
-        let p_set_sub = get_cc(b"SetWindowSubclass\0");
-        let p_def_sub = get_cc(b"DefSubclassProc\0");
-        let p_rem_sub = get_cc(b"RemoveWindowSubclass\0");
-        let p_dwm_attr = if !h_dwm.is_null() {
-            GetProcAddress(h_dwm, b"DwmSetWindowAttribute\0".as_ptr() as *const i8)
-        } else {
-            std::ptr::null_mut()
-        };
-        let p_aumid = if !h_sh.is_null() {
-            GetProcAddress(
-                h_sh,
-                b"SetCurrentProcessExplicitAppUserModelID\0".as_ptr() as *const i8,
-            )
-        } else {
-            std::ptr::null_mut()
-        };
-        let p_shellex = if !h_sh.is_null() {
-            GetProcAddress(h_sh, b"ShellExecuteW\0".as_ptr() as *const i8)
-        } else {
-            std::ptr::null_mut()
-        };
+        let comdlg_w = to_wide("comdlg32.dll");
+        let h_comdlg = LoadLibraryW(comdlg_w.as_ptr());
+        let ole_w = to_wide("ole32.dll");
+        let h_ole = LoadLibraryW(ole_w.as_ptr());
+        let k32_w = to_wide("kernel32.dll");
+        let h_k32 = LoadLibraryW(k32_w.as_ptr());
 
         NativeWin32Api {
-            get_window_long_w: std::mem::transmute(get_u32(b"GetWindowLongW\0")),
-            set_window_long_w: std::mem::transmute(get_u32(b"SetWindowLongW\0")),
-            get_window_rect: std::mem::transmute(get_u32(b"GetWindowRect\0")),
-            get_client_rect: std::mem::transmute(get_u32(b"GetClientRect\0")),
-            set_window_pos: std::mem::transmute(get_u32(b"SetWindowPos\0")),
-            show_window: std::mem::transmute(get_u32(b"ShowWindow\0")),
-            is_window_visible: std::mem::transmute(get_u32(b"IsWindowVisible\0")),
-            system_parameters_info_w: std::mem::transmute(get_u32(b"SystemParametersInfoW\0")),
-            get_dpi_for_window: if p_dpi.is_null() {
-                None
-            } else {
-                Some(std::mem::transmute(p_dpi))
-            },
-            get_dpi_for_system: if p_sys_dpi.is_null() {
-                None
-            } else {
-                Some(std::mem::transmute(p_sys_dpi))
-            },
-            shell_execute_w: if p_shellex.is_null() {
-                None
-            } else {
-                Some(std::mem::transmute(p_shellex))
-            },
-            monitor_from_window: std::mem::transmute(get_u32(b"MonitorFromWindow\0")),
-            get_monitor_info_w: std::mem::transmute(get_u32(b"GetMonitorInfoW\0")),
-            post_message_w: std::mem::transmute(get_u32(b"PostMessageW\0")),
-            send_message_w: std::mem::transmute(get_u32(b"SendMessageW\0")),
-            load_image_w: std::mem::transmute(get_u32(b"LoadImageW\0")),
-            screen_to_client: std::mem::transmute(get_u32(b"ScreenToClient\0")),
-            load_cursor_w: std::mem::transmute(get_u32(b"LoadCursorW\0")),
-            set_cursor: std::mem::transmute(get_u32(b"SetCursor\0")),
-            get_key_state: std::mem::transmute(get_u32(b"GetKeyState\0")),
-            set_window_subclass: if p_set_sub.is_null() {
-                None
-            } else {
-                Some(std::mem::transmute(p_set_sub))
-            },
-            def_subclass_proc: if p_def_sub.is_null() {
-                None
-            } else {
-                Some(std::mem::transmute(p_def_sub))
-            },
-            remove_window_subclass: if p_rem_sub.is_null() {
-                None
-            } else {
-                Some(std::mem::transmute(p_rem_sub))
-            },
-            set_window_composition_attribute: if p_swca.is_null() {
-                None
-            } else {
-                Some(std::mem::transmute(p_swca))
-            },
-            dwm_set_window_attribute: if p_dwm_attr.is_null() {
-                None
-            } else {
-                Some(std::mem::transmute(p_dwm_attr))
-            },
-            set_app_user_model_id: if p_aumid.is_null() {
-                None
-            } else {
-                Some(std::mem::transmute(p_aumid))
-            },
+            get_window_long_w: load_win32_proc_opt(h_u32, b"GetWindowLongW\0"),
+            set_window_long_w: load_win32_proc_opt(h_u32, b"SetWindowLongW\0"),
+            get_window_rect: load_win32_proc_opt(h_u32, b"GetWindowRect\0"),
+            get_client_rect: load_win32_proc_opt(h_u32, b"GetClientRect\0"),
+            set_window_pos: load_win32_proc_opt(h_u32, b"SetWindowPos\0"),
+            show_window: load_win32_proc_opt(h_u32, b"ShowWindow\0"),
+            is_window_visible: load_win32_proc_opt(h_u32, b"IsWindowVisible\0"),
+            system_parameters_info_w: load_win32_proc_opt(h_u32, b"SystemParametersInfoW\0"),
+            get_dpi_for_window: load_win32_proc_opt(h_u32, b"GetDpiForWindow\0"),
+            get_dpi_for_system: load_win32_proc_opt(h_u32, b"GetDpiForSystem\0"),
+            shell_execute_w: load_win32_proc_opt(h_sh, b"ShellExecuteW\0"),
+            monitor_from_window: load_win32_proc_opt(h_u32, b"MonitorFromWindow\0"),
+            get_monitor_info_w: load_win32_proc_opt(h_u32, b"GetMonitorInfoW\0"),
+            post_message_w: load_win32_proc_opt(h_u32, b"PostMessageW\0"),
+            send_message_w: load_win32_proc_opt(h_u32, b"SendMessageW\0"),
+            load_image_w: load_win32_proc_opt(h_u32, b"LoadImageW\0"),
+            screen_to_client: load_win32_proc_opt(h_u32, b"ScreenToClient\0"),
+            load_cursor_w: load_win32_proc_opt(h_u32, b"LoadCursorW\0"),
+            set_cursor: load_win32_proc_opt(h_u32, b"SetCursor\0"),
+            get_key_state: load_win32_proc_opt(h_u32, b"GetKeyState\0"),
+            set_window_subclass: load_win32_proc_opt(h_comctl, b"SetWindowSubclass\0"),
+            def_subclass_proc: load_win32_proc_opt(h_comctl, b"DefSubclassProc\0"),
+            remove_window_subclass: load_win32_proc_opt(h_comctl, b"RemoveWindowSubclass\0"),
+            set_window_composition_attribute: load_win32_proc_opt(
+                h_u32,
+                b"SetWindowCompositionAttribute\0",
+            ),
+            dwm_set_window_attribute: load_win32_proc_opt(h_dwm, b"DwmSetWindowAttribute\0"),
+            set_app_user_model_id: load_win32_proc_opt(
+                h_sh,
+                b"SetCurrentProcessExplicitAppUserModelID\0",
+            ),
+            drag_accept_files: load_win32_proc_opt(h_sh, b"DragAcceptFiles\0"),
+            drag_query_file_w: load_win32_proc_opt(h_sh, b"DragQueryFileW\0"),
+            drag_finish: load_win32_proc_opt(h_sh, b"DragFinish\0"),
+            change_window_message_filter_ex: load_win32_proc_opt(
+                h_u32,
+                b"ChangeWindowMessageFilterEx\0",
+            ),
+            get_open_file_name_w: load_win32_proc_opt(h_comdlg, b"GetOpenFileNameW\0"),
+            co_initialize_ex: load_win32_proc_opt(h_ole, b"CoInitializeEx\0"),
+            co_uninitialize: load_win32_proc_opt(h_ole, b"CoUninitialize\0"),
+            co_create_instance: load_win32_proc_opt(h_ole, b"CoCreateInstance\0"),
+            co_task_mem_free: load_win32_proc_opt(h_ole, b"CoTaskMemFree\0"),
+            sh_get_known_folder_path: load_win32_proc_opt(h_sh, b"SHGetKnownFolderPath\0"),
+            sh_create_item_from_parsing_name: load_win32_proc_opt(
+                h_sh,
+                b"SHCreateItemFromParsingName\0",
+            ),
+            get_local_time: load_win32_proc_opt(h_k32, b"GetLocalTime\0"),
         }
     })
 }
@@ -1441,16 +1563,18 @@ fn query_work_area(hwnd: isize) -> WinRect {
     let api = win32();
     unsafe {
         if hwnd != 0 {
-            let hmon = (api.monitor_from_window)(hwnd, MONITOR_DEFAULTTONEAREST);
-            if hmon != 0 {
-                let mut mi = MonitorInfo {
-                    cb_size: std::mem::size_of::<MonitorInfo>() as u32,
-                    rc_monitor: WinRect::default(),
-                    rc_work: WinRect::default(),
-                    dw_flags: 0,
-                };
-                if (api.get_monitor_info_w)(hmon, &mut mi) != 0 && mi.rc_work.width() > 300 {
-                    return mi.rc_work;
+            if let (Some(mon_fn), Some(info_fn)) = (api.monitor_from_window, api.get_monitor_info_w) {
+                let hmon = mon_fn(hwnd, MONITOR_DEFAULTTONEAREST);
+                if hmon != 0 {
+                    let mut mi = MonitorInfo {
+                        cb_size: std::mem::size_of::<MonitorInfo>() as u32,
+                        rc_monitor: WinRect::default(),
+                        rc_work: WinRect::default(),
+                        dw_flags: 0,
+                    };
+                    if info_fn(hmon, &mut mi) != 0 && mi.rc_work.width() > 300 {
+                        return mi.rc_work;
+                    }
                 }
             }
         }
@@ -1460,12 +1584,14 @@ fn query_work_area(hwnd: isize) -> WinRect {
             right: 1920,
             bottom: 1040,
         };
-        let _ = (api.system_parameters_info_w)(
-            SPI_GETWORKAREA,
-            0,
-            &mut wa as *mut WinRect as *mut c_void,
-            0,
-        );
+        if let Some(spi_fn) = api.system_parameters_info_w {
+            let _ = spi_fn(
+                SPI_GETWORKAREA,
+                0,
+                &mut wa as *mut WinRect as *mut c_void,
+                0,
+            );
+        }
         wa
     }
 }
@@ -1504,7 +1630,7 @@ fn compute_topbar_346px_layout_budget(
     wide: bool,
 ) -> TopbarLayoutBudget {
     let bsize = if !wide {
-        if streaming { 21 } else { 23 }
+        if streaming { 20 } else { 22 }
     } else if streaming {
         24
     } else {
@@ -1513,21 +1639,21 @@ fn compute_topbar_346px_layout_budget(
     let pill_max = if wide {
         220
     } else if streaming {
-        if auto_rotate { 84 } else { 108 }
+        if auto_rotate { 74 } else { 98 }
     } else if auto_rotate {
-        112
+        96
     } else {
-        142
+        124
     };
     let title_px = if wide { 68 } else { 0 };
     let left_cluster_px = 20 + 4 + title_px + if wide { 4 } else { 0 } + pill_max;
     let rotate_px = if auto_rotate {
-        if wide { 64 } else { 58 }
+        if wide { 64 } else { 52 }
     } else {
         bsize
     };
     let stop_px = if streaming { if wide { 56 } else { bsize } } else { 0 };
-    let right_btn_count = if streaming { 8 } else { 6 };
+    let right_btn_count = if streaming { 9 } else { 7 };
     let fixed_small_count = right_btn_count - 1 - if streaming { 1 } else { 0 };
     let right_cluster_px =
         fixed_small_count * bsize + stop_px + rotate_px + (right_btn_count - 1) * 2;
@@ -1620,8 +1746,10 @@ pub fn read_live_hwnd_client_phys_size(hwnd: isize) -> (u32, u32) {
     let api = win32();
     let mut rc = WinRect::default();
     if hwnd != 0 {
-        unsafe {
-            let _ = (api.get_client_rect)(hwnd, &mut rc);
+        if let Some(get_rect) = api.get_client_rect {
+            unsafe {
+                let _ = get_rect(hwnd, &mut rc);
+            }
         }
     }
     (rc.width().max(16) as u32, rc.height().max(16) as u32)
@@ -1635,7 +1763,10 @@ fn is_hwnd_maximized(hwnd: isize) -> bool {
     if hwnd == 0 {
         return false;
     }
-    let style = unsafe { (win32().get_window_long_w)(hwnd, GWL_STYLE) };
+    let Some(get_long) = win32().get_window_long_w else {
+        return false;
+    };
+    let style = unsafe { get_long(hwnd, GWL_STYLE) };
     (style & WS_MAXIMIZE) != 0
 }
 
@@ -1644,7 +1775,10 @@ fn is_hwnd_visible(hwnd: isize) -> bool {
     if hwnd == 0 {
         return false;
     }
-    unsafe { (win32().is_window_visible)(hwnd) != 0 }
+    let Some(is_vis) = win32().is_window_visible else {
+        return false;
+    };
+    unsafe { is_vis(hwnd) != 0 }
 }
 
 #[allow(dead_code)]
@@ -1653,19 +1787,23 @@ fn ensure_clip_children_style(hwnd: isize) {
         return;
     }
     let api = win32();
-    unsafe {
-        let style = (api.get_window_long_w)(hwnd, GWL_STYLE);
-        if (style & WS_CLIPCHILDREN) == 0 {
-            let _ = (api.set_window_long_w)(hwnd, GWL_STYLE, style | WS_CLIPCHILDREN);
-            let _ = (api.set_window_pos)(
-                hwnd,
-                0,
-                0,
-                0,
-                0,
-                0,
-                SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
-            );
+    if let (Some(get_long), Some(set_long), Some(set_pos)) =
+        (api.get_window_long_w, api.set_window_long_w, api.set_window_pos)
+    {
+        unsafe {
+            let style = get_long(hwnd, GWL_STYLE);
+            if (style & WS_CLIPCHILDREN) == 0 {
+                let _ = set_long(hwnd, GWL_STYLE, style | WS_CLIPCHILDREN);
+                let _ = set_pos(
+                    hwnd,
+                    0,
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
+                );
+            }
         }
     }
 }
@@ -1754,7 +1892,7 @@ pub fn compute_top_bar_nchittest(
     if client_y < 0 || client_y >= top_bar_px || client_x < 0 {
         return HTCLIENT;
     }
-    let right_buttons_logical = if is_streaming_or_starting { 216.0 } else { 174.0 };
+    let right_buttons_logical = if is_streaming_or_starting { 232.0 } else { 200.0 };
     let right_buttons_px = (right_buttons_logical * s).ceil() as i32;
     if client_x < client_w.saturating_sub(right_buttons_px) {
         HTCAPTION
@@ -1763,11 +1901,1804 @@ pub fn compute_top_bar_nchittest(
     }
 }
 
+/// Computes the physical client hit rectangle `(left, top, right, bottom)` of the floating
+/// LocalSend glass pill inside `stage-slot` so `on_pointer_event` can yield clicks on Cancel,
+/// Close, PIN input, and peer buttons to Slint instead of forwarding them as HID iPhone taps.
+#[allow(dead_code)]
+pub fn compute_localsend_overlay_hit_rect_phys(
+    rect: ActiveVideoPhysicalRect,
+    scale: f32,
+    expanded: bool,
+) -> (i32, i32, i32, i32) {
+    let s = if scale.is_finite() && scale > 0.25 {
+        scale
+    } else {
+        1.0
+    };
+    let stage_w = (rect.stage_width as f32).max(120.0);
+    let stage_h = (rect.stage_height as f32).max(120.0);
+    let pill_w = (stage_w - 20.0 * s).clamp(100.0, 326.0 * s);
+    let pill_h = (if expanded { 192.0 } else { 96.0 } * s)
+        .min((stage_h - 16.0 * s).max(40.0))
+        .max(40.0);
+    let left = rect.stage_x + ((stage_w - pill_w) * 0.5).round() as i32;
+    let right = left + pill_w.round() as i32;
+    let bottom = rect.stage_y + (rect.stage_height as i32) - (10.0 * s).round() as i32;
+    let top = (bottom - pill_h.round() as i32).max(rect.stage_y);
+    (left, top, right, bottom)
+}
+
+/// Permanently returns `false` under Tahap 301 Zero-Overlay architecture: the iPhone mirroring
+/// screen has no floating glass pill, so all stage coordinates remain free for HID touch.
+#[allow(dead_code)]
+pub fn is_point_inside_localsend_overlay(
+    _cx: i32,
+    _cy: i32,
+    _visible: bool,
+    _expanded: bool,
+    _rect: ActiveVideoPhysicalRect,
+    _scale: f32,
+) -> bool {
+    false
+}
+
+const DROP_FILES_SUBCLASS_ID: usize = 0x265B;
+
+struct DropFilesSubclassState {
+    drop_tx: mpsc::SyncSender<Vec<PathBuf>>,
+}
+
+struct HdropGuard(usize);
+
+impl Drop for HdropGuard {
+    fn drop(&mut self) {
+        if self.0 != 0 {
+            if let Some(finish_fn) = win32().drag_finish {
+                // SAFETY: `self.0` is an `HDROP` handle from `WM_DROPFILES` finalized once on drop.
+                unsafe {
+                    finish_fn(self.0);
+                }
+            }
+            self.0 = 0;
+        }
+    }
+}
+
+fn extract_paths_from_hdrop(hdrop: usize) -> Vec<PathBuf> {
+    let _guard = HdropGuard(hdrop);
+    if hdrop == 0 {
+        return Vec::new();
+    }
+    let Some(query_fn) = win32().drag_query_file_w else {
+        return Vec::new();
+    };
+    // SAFETY: `0xFFFF_FFFF` queries the dropped item count; no output buffer is accessed.
+    let count = unsafe { query_fn(hdrop, 0xFFFF_FFFF, std::ptr::null_mut(), 0) }.min(4096);
+    let mut paths = Vec::with_capacity(count as usize);
+    for idx in 0..count {
+        // SAFETY: `ptr::null_mut()` with size `0` queries required UTF-16 character length.
+        let needed = unsafe { query_fn(hdrop, idx, std::ptr::null_mut(), 0) };
+        if needed == 0 || needed >= 32_768 {
+            continue;
+        }
+        let mut buf = vec![0u16; (needed as usize) + 1];
+        // SAFETY: `buf` allocates `needed + 1` code units matching the buffer size parameter.
+        let got = unsafe { query_fn(hdrop, idx, buf.as_mut_ptr(), (needed + 1) as u32) };
+        if got > 0 {
+            let slice = &buf[..(got as usize).min(buf.len())];
+            paths.push(PathBuf::from(OsString::from_wide(slice)));
+        }
+    }
+    paths
+}
+
+unsafe extern "system" fn drop_files_subclass_proc(
+    hwnd: isize,
+    msg: u32,
+    wparam: usize,
+    lparam: isize,
+    _uid_subclass: usize,
+    ref_data: usize,
+) -> isize {
+    let def_proc = |h, m, w, l| -> isize {
+        if let Some(f) = win32().def_subclass_proc {
+            // SAFETY: forwarding unhandled window messages along the comctl32 subclass chain.
+            f(h, m, w, l)
+        } else {
+            0
+        }
+    };
+
+    if ref_data == 0 {
+        return def_proc(hwnd, msg, wparam, lparam);
+    }
+    if msg == WM_DROPFILES {
+        // SAFETY: `ref_data` was produced by `Arc::into_raw` and remains valid until `WM_NCDESTROY`.
+        let st = &*(ref_data as *const DropFilesSubclassState);
+        let paths = extract_paths_from_hdrop(wparam);
+        if !paths.is_empty() {
+            let _ = st.drop_tx.try_send(paths);
+        }
+        return 0;
+    }
+    if msg == WM_NCDESTROY {
+        let ret = def_proc(hwnd, msg, wparam, lparam);
+        if let Some(rem) = win32().remove_window_subclass {
+            let _ = rem(hwnd, Some(drop_files_subclass_proc), DROP_FILES_SUBCLASS_ID);
+        }
+        // SAFETY: reclaiming the single `Arc` ownership transferred during `SetWindowSubclass`.
+        drop(Arc::from_raw(ref_data as *const DropFilesSubclassState));
+        return ret;
+    }
+    def_proc(hwnd, msg, wparam, lparam)
+}
+
+fn install_drop_files_subclass(hwnd: isize, drop_tx: mpsc::SyncSender<Vec<PathBuf>>) -> bool {
+    if hwnd == 0 {
+        return false;
+    }
+    let api = win32();
+    if let Some(filter_fn) = api.change_window_message_filter_ex {
+        let mut cfs = ChangeFilterStruct {
+            cb_size: std::mem::size_of::<ChangeFilterStruct>() as u32,
+            ext_status: 0,
+        };
+        for m in [WM_DROPFILES, WM_COPYDATA, WM_COPYGLOBALDATA] {
+            // SAFETY: `hwnd` is live on the UI thread and `cfs` is a properly sized `CHANGEFILTERSTRUCT`.
+            unsafe {
+                let _ = filter_fn(hwnd, m, MSGFLT_ALLOW, &mut cfs);
+            }
+        }
+    }
+    if let Some(accept_fn) = api.drag_accept_files {
+        // SAFETY: `hwnd` belongs to this process's main UI thread.
+        unsafe {
+            accept_fn(hwnd, 1);
+        }
+    }
+    let Some(set_sub) = api.set_window_subclass else {
+        return false;
+    };
+    let st = Arc::new(DropFilesSubclassState { drop_tx });
+    let raw = Arc::into_raw(st);
+    // SAFETY: `raw` points to heap-allocated `DropFilesSubclassState` freed once in `WM_NCDESTROY`.
+    let ok = unsafe {
+        set_sub(
+            hwnd,
+            Some(drop_files_subclass_proc),
+            DROP_FILES_SUBCLASS_ID,
+            raw as usize,
+        ) != 0
+    };
+    if !ok {
+        // SAFETY: `SetWindowSubclass` rejected registration so no `WM_NCDESTROY` will reclaim `raw`.
+        unsafe {
+            drop(Arc::from_raw(raw));
+        }
+    }
+    ok
+}
+
+/// Parses Explorer-style `GetOpenFileNameW` UTF-16 NUL-separated `lpstrFile` buffers
+/// (empty, single file `"path\0\0"`, and multiselect `"dir\0f1\0f2\0\0"` including root drives).
+pub fn parse_open_filename_multiselect_utf16(buf: &[u16]) -> Vec<PathBuf> {
+    let mut tokens: Vec<&[u16]> = Vec::new();
+    let mut start = 0usize;
+    while start < buf.len() {
+        let rel_end = buf[start..].iter().position(|&c| c == 0);
+        let end = match rel_end {
+            Some(pos) => start + pos,
+            None => buf.len(),
+        };
+        if end == start {
+            break;
+        }
+        tokens.push(&buf[start..end]);
+        if rel_end.is_none() {
+            break;
+        }
+        start = end + 1;
+    }
+    if tokens.is_empty() {
+        return Vec::new();
+    }
+    if tokens.len() == 1 {
+        return vec![PathBuf::from(OsString::from_wide(tokens[0]))];
+    }
+    let dir = PathBuf::from(OsString::from_wide(tokens[0]));
+    tokens[1..]
+        .iter()
+        .map(|tok| dir.join(OsString::from_wide(tok)))
+        .collect()
+}
+
+/// Computes `(next_open, next_mode)` for Side Drawer toggle buttons (`"settings"` vs `"localsend"`).
+pub fn resolve_next_drawer_state(
+    cur_open: bool,
+    cur_mode: &str,
+    requested_mode: &str,
+) -> (bool, &'static str) {
+    let norm_req = if requested_mode.trim().eq_ignore_ascii_case("localsend") {
+        "localsend"
+    } else {
+        "settings"
+    };
+    let norm_cur = if cur_mode.trim().eq_ignore_ascii_case("localsend") {
+        "localsend"
+    } else {
+        "settings"
+    };
+    if !cur_open {
+        (true, norm_req)
+    } else if norm_cur != norm_req {
+        (true, norm_req)
+    } else {
+        (false, norm_req)
+    }
+}
+
+/// Permanently returns `false` in Tahap 301 Zero-Overlay architecture: the video stage
+/// stays completely free of LocalSend overlays and all status renders in the Right Side Drawer.
+pub fn should_show_floating_localsend_pill(
+    _localsend_visible: bool,
+    _drawer_open: bool,
+    _drawer_mode: &str,
+) -> bool {
+    false
+}
+
+/// Computes `(next_open, next_mode, needs_window_open_resize)` when files are dropped onto
+/// the app window so the Right Side Drawer auto-opens/switches cleanly to `"localsend"`.
+pub fn resolve_drawer_state_on_file_drop(
+    cur_open: bool,
+    cur_mode: &str,
+) -> (bool, &'static str, bool) {
+    let _ = cur_mode;
+    (true, "localsend", !cur_open)
+}
+
+fn spawn_native_localsend_file_picker(
+    dialog_open: Arc<AtomicBool>,
+    drop_tx: mpsc::SyncSender<Vec<PathBuf>>,
+    lang_en: bool,
+) {
+    if dialog_open.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    struct DialogOpenGuard(Arc<AtomicBool>);
+    impl Drop for DialogOpenGuard {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+    struct ComStaGuard {
+        uninit: Option<FnCoUninitialize>,
+    }
+    impl Drop for ComStaGuard {
+        fn drop(&mut self) {
+            if let Some(f) = self.uninit {
+                // SAFETY: matches a successful `CoInitializeEx` on this worker thread (`S_OK`/`S_FALSE`).
+                unsafe {
+                    f();
+                }
+            }
+        }
+    }
+
+    let _ = std::thread::Builder::new()
+        .name("localsend-file-dialog".to_string())
+        .spawn(move || {
+            let _open_guard = DialogOpenGuard(dialog_open);
+            let api = win32();
+            let Some(get_open_fn) = api.get_open_file_name_w else {
+                return;
+            };
+            let should_uninit = if let Some(co_init) = api.co_initialize_ex {
+                // SAFETY: initializes STA + OLE1-disabled COM once on this dedicated dialog thread.
+                let hr = unsafe {
+                    co_init(
+                        std::ptr::null_mut(),
+                        COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE,
+                    )
+                };
+                hr == 0 || hr == 1
+            } else {
+                false
+            };
+            let _com_guard = ComStaGuard {
+                uninit: if should_uninit {
+                    api.co_uninitialize
+                } else {
+                    None
+                },
+            };
+
+            let mut file_buf = vec![0u16; 65_536];
+            let title_w = to_wide(if lang_en {
+                "Choose files to send to iPhone (LocalSend)"
+            } else {
+                "Pilih file untuk dikirim ke iPhone (LocalSend)"
+            });
+            let filter_w: Vec<u16> = "All Files (*.*)\0*.*\0\0".encode_utf16().collect();
+
+            let mut ofn = OpenFileNameW {
+                l_struct_size: std::mem::size_of::<OpenFileNameW>() as u32,
+                hwnd_owner: 0,
+                h_instance: 0,
+                lpstr_filter: filter_w.as_ptr(),
+                lpstr_custom_filter: std::ptr::null_mut(),
+                n_max_cust_filter: 0,
+                n_filter_index: 1,
+                lpstr_file: file_buf.as_mut_ptr(),
+                n_max_file: file_buf.len() as u32,
+                lpstr_file_title: std::ptr::null_mut(),
+                n_max_file_title: 0,
+                lpstr_initial_dir: std::ptr::null(),
+                lpstr_title: title_w.as_ptr(),
+                flags: OFN_ALLOWMULTISELECT
+                    | OFN_EXPLORER
+                    | OFN_FILEMUSTEXIST
+                    | OFN_PATHMUSTEXIST
+                    | OFN_NOCHANGEDIR,
+                n_file_offset: 0,
+                n_file_extension: 0,
+                lpstr_def_ext: std::ptr::null(),
+                l_cust_data: 0,
+                lpfn_hook: 0,
+                lp_template_name: std::ptr::null(),
+                pv_reserved: std::ptr::null_mut(),
+                dw_reserved: 0,
+                flags_ex: 0,
+            };
+
+            // SAFETY: `hwnd_owner` is NULL (zero cross-thread deadlock), `file_buf` holds `n_max_file`
+            // writable UTF-16 code units, and `filter_w`/`title_w` stay pinned through the modal call.
+            let ok = unsafe { get_open_fn(&mut ofn) };
+            if ok != 0 {
+                let paths = parse_open_filename_multiselect_utf16(&file_buf);
+                if !paths.is_empty() {
+                    let _ = drop_tx.try_send(paths);
+                }
+            }
+        });
+}
+
+struct CoTaskMemGuard(*mut u16);
+impl Drop for CoTaskMemGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            if let Some(free_fn) = win32().co_task_mem_free {
+                // SAFETY: `self.0` was allocated by COM/Shell allocator (`SHGetKnownFolderPath`/`GetDisplayName`).
+                unsafe {
+                    free_fn(self.0 as *mut c_void);
+                }
+            }
+        }
+    }
+}
+
+struct ComReleaseGuard(*mut c_void);
+impl Drop for ComReleaseGuard {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            // SAFETY: `self.0` is an active COM interface pointer whose vtable slot 2 is `IUnknown::Release`.
+            unsafe {
+                if let Some(rel) =
+                    com_vtable_slot::<unsafe extern "system" fn(*mut c_void) -> u32>(self.0, 2)
+                {
+                    let _ = rel(self.0);
+                }
+            }
+        }
+    }
+}
+
+unsafe fn com_vtable_slot<T: Copy>(obj: *mut c_void, slot: usize) -> Option<T> {
+    const { assert!(std::mem::size_of::<T>() == std::mem::size_of::<*const c_void>()); }
+    if obj.is_null() {
+        return None;
+    }
+    let vtbl = *(obj as *const *const *const c_void);
+    if vtbl.is_null() {
+        return None;
+    }
+    let fn_ptr = *vtbl.add(slot);
+    if fn_ptr.is_null() {
+        None
+    } else {
+        // SAFETY: COM vtable slot pointer is non-null and matches caller `system` ABI function type `T`.
+        Some(std::mem::transmute_copy::<*const c_void, T>(&fn_ptr))
+    }
+}
+
+unsafe fn wide_ptr_to_path(ptr: *const u16) -> Option<PathBuf> {
+    if ptr.is_null() {
+        return None;
+    }
+    let mut len = 0usize;
+    // SAFETY: caller provides a NUL-terminated UTF-16 buffer bounded safely at 32768 units.
+    while len < 32_768 && *ptr.add(len) != 0 {
+        len += 1;
+    }
+    if len == 0 {
+        return None;
+    }
+    // SAFETY: `len` elements starting at non-null `ptr` precede the NUL terminator.
+    let slice = std::slice::from_raw_parts(ptr, len);
+    Some(PathBuf::from(OsString::from_wide(slice)))
+}
+
+pub fn resolve_default_localsend_receive_dir() -> PathBuf {
+    if let Some(get_kf) = win32().sh_get_known_folder_path {
+        let mut raw_pwstr: *mut u16 = std::ptr::null_mut();
+        // SAFETY: `FOLDERID_DOWNLOADS` and `&mut raw_pwstr` are valid pointers for `SHGetKnownFolderPath`.
+        let hr = unsafe { get_kf(&FOLDERID_DOWNLOADS, 0, std::ptr::null_mut(), &mut raw_pwstr) };
+        let _mem_guard = CoTaskMemGuard(raw_pwstr);
+        if hr >= 0 && !raw_pwstr.is_null() {
+            // SAFETY: `SHGetKnownFolderPath` guarantees a valid NUL-terminated UTF-16 path on `S_OK`.
+            if let Some(downloads) = unsafe { wide_ptr_to_path(raw_pwstr) } {
+                return downloads.join("iPhone Link");
+            }
+        }
+    }
+    if let Ok(up) = std::env::var("USERPROFILE") {
+        let trimmed = up.trim();
+        if !trimmed.is_empty() {
+            return PathBuf::from(trimmed).join("Downloads").join("iPhone Link");
+        }
+    }
+    iphone_link_apple::app_paths::resolve_app_data_dir().join("Downloads")
+}
+
+pub fn resolve_effective_localsend_receive_dir(configured: &str) -> PathBuf {
+    let trimmed = configured.trim();
+    if !trimmed.is_empty() {
+        PathBuf::from(trimmed)
+    } else {
+        resolve_default_localsend_receive_dir()
+    }
+}
+
+fn pick_localsend_folder_dialog_sync(initial_dir: &Path, lang_en: bool) -> Option<PathBuf> {
+    let api = win32();
+    let co_create = api.co_create_instance?;
+    let mut dialog_ptr: *mut c_void = std::ptr::null_mut();
+    // SAFETY: `CLSID_FILE_OPEN_DIALOG`, `IID_IFILE_OPEN_DIALOG`, and `&mut dialog_ptr` are valid COM pointers on STA.
+    let hr_create = unsafe {
+        co_create(
+            &CLSID_FILE_OPEN_DIALOG,
+            std::ptr::null_mut(),
+            CLSCTX_INPROC_SERVER,
+            &IID_IFILE_OPEN_DIALOG,
+            &mut dialog_ptr,
+        )
+    };
+    if hr_create < 0 || dialog_ptr.is_null() {
+        return None;
+    }
+    let _dialog_guard = ComReleaseGuard(dialog_ptr);
+
+    // SAFETY: `dialog_ptr` implements `IFileOpenDialog` (`GetOptions`=10, `SetOptions`=9, `SetFolder`=12, `SetTitle`=17, `Show`=3, `GetResult`=20).
+    unsafe {
+        if let (Some(get_opts), Some(set_opts)) = (
+            com_vtable_slot::<unsafe extern "system" fn(*mut c_void, *mut u32) -> i32>(
+                dialog_ptr, 10,
+            ),
+            com_vtable_slot::<unsafe extern "system" fn(*mut c_void, u32) -> i32>(dialog_ptr, 9),
+        ) {
+            let mut opts = 0u32;
+            if get_opts(dialog_ptr, &mut opts) >= 0 {
+                let _ = set_opts(
+                    dialog_ptr,
+                    opts | FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR,
+                );
+            }
+        }
+
+        if initial_dir.is_dir() {
+            if let (Some(create_item), Some(set_folder)) = (
+                api.sh_create_item_from_parsing_name,
+                com_vtable_slot::<unsafe extern "system" fn(*mut c_void, *mut c_void) -> i32>(
+                    dialog_ptr, 12,
+                ),
+            ) {
+                let init_w = to_wide(&initial_dir.to_string_lossy());
+                let mut init_item: *mut c_void = std::ptr::null_mut();
+                if create_item(
+                    init_w.as_ptr(),
+                    std::ptr::null_mut(),
+                    &IID_ISHELL_ITEM,
+                    &mut init_item,
+                ) >= 0
+                    && !init_item.is_null()
+                {
+                    let _init_guard = ComReleaseGuard(init_item);
+                    let _ = set_folder(dialog_ptr, init_item);
+                }
+            }
+        }
+
+        if let Some(set_title) =
+            com_vtable_slot::<unsafe extern "system" fn(*mut c_void, *const u16) -> i32>(
+                dialog_ptr, 17,
+            )
+        {
+            let title_w = to_wide(if lang_en {
+                "Choose LocalSend Receive Folder"
+            } else {
+                "Pilih Folder Penerima LocalSend"
+            });
+            let _ = set_title(dialog_ptr, title_w.as_ptr());
+        }
+
+        let show = com_vtable_slot::<unsafe extern "system" fn(*mut c_void, isize) -> i32>(
+            dialog_ptr, 3,
+        )?;
+        if show(dialog_ptr, 0) != 0 {
+            return None;
+        }
+
+        let get_result = com_vtable_slot::<
+            unsafe extern "system" fn(*mut c_void, *mut *mut c_void) -> i32,
+        >(dialog_ptr, 20)?;
+        let mut item_ptr: *mut c_void = std::ptr::null_mut();
+        if get_result(dialog_ptr, &mut item_ptr) < 0 || item_ptr.is_null() {
+            return None;
+        }
+        let _item_guard = ComReleaseGuard(item_ptr);
+
+        // SAFETY: `item_ptr` implements `IShellItem` whose vtable slot 5 is `GetDisplayName`.
+        let get_display = com_vtable_slot::<
+            unsafe extern "system" fn(*mut c_void, u32, *mut *mut u16) -> i32,
+        >(item_ptr, 5)?;
+        let mut path_pwstr: *mut u16 = std::ptr::null_mut();
+        if get_display(item_ptr, SIGDN_FILESYSPATH, &mut path_pwstr) < 0 || path_pwstr.is_null() {
+            return None;
+        }
+        let _mem_guard = CoTaskMemGuard(path_pwstr);
+        wide_ptr_to_path(path_pwstr)
+    }
+}
+
+fn spawn_localsend_folder_picker(
+    dialog_open: Arc<AtomicBool>,
+    folder_tx: mpsc::SyncSender<PathBuf>,
+    initial_dir: PathBuf,
+    lang_en: bool,
+) {
+    if dialog_open.swap(true, Ordering::SeqCst) {
+        return;
+    }
+    struct FolderDialogOpenGuard(Arc<AtomicBool>);
+    impl Drop for FolderDialogOpenGuard {
+        fn drop(&mut self) {
+            self.0.store(false, Ordering::SeqCst);
+        }
+    }
+    struct FolderComStaGuard(Option<FnCoUninitialize>);
+    impl Drop for FolderComStaGuard {
+        fn drop(&mut self) {
+            if let Some(f) = self.0 {
+                // SAFETY: matches successful `CoInitializeEx` on this worker thread (`S_OK`/`S_FALSE`).
+                unsafe {
+                    f();
+                }
+            }
+        }
+    }
+
+    let _ = std::thread::Builder::new()
+        .name("localsend-folder-dialog".to_string())
+        .spawn(move || {
+            let _open_guard = FolderDialogOpenGuard(dialog_open);
+            let api = win32();
+            let should_uninit = if let Some(co_init) = api.co_initialize_ex {
+                // SAFETY: initializes STA COM on this dedicated folder picker thread.
+                let hr = unsafe {
+                    co_init(
+                        std::ptr::null_mut(),
+                        COINIT_APARTMENTTHREADED | COINIT_DISABLE_OLE1DDE,
+                    )
+                };
+                hr == 0 || hr == 1
+            } else {
+                false
+            };
+            let _com_guard = FolderComStaGuard(if should_uninit {
+                api.co_uninitialize
+            } else {
+                None
+            });
+            if let Some(picked) = pick_localsend_folder_dialog_sync(&initial_dir, lang_en) {
+                let _ = folder_tx.try_send(picked);
+            }
+        });
+}
+
+fn open_localsend_receive_folder(dir: &Path) -> Result<(), String> {
+    if let Err(e) = fs::create_dir_all(dir) {
+        return Err(format!("Gagal membuat folder tujuan: {e}"));
+    }
+    let dry_run = cfg!(test)
+        || std::env::var("IPHONE_LINK_DRY_RUN_SHELL_OPEN")
+            .ok()
+            .is_some_and(|v| {
+                let t = v.trim();
+                t == "1" || t.eq_ignore_ascii_case("true")
+            });
+    if dry_run {
+        return Ok(());
+    }
+    let Some(sh_exec) = win32().shell_execute_w else {
+        return Err("ShellExecuteW tidak tersedia".to_string());
+    };
+    let op_w = to_wide("open");
+    let path_str = dir.to_string_lossy();
+    let path_w = to_wide(&path_str);
+    // SAFETY: `op_w` and `path_w` are valid NUL-terminated UTF-16 strings passed to synchronous `ShellExecuteW`.
+    let res = unsafe {
+        sh_exec(
+            0,
+            op_w.as_ptr(),
+            path_w.as_ptr(),
+            std::ptr::null(),
+            std::ptr::null(),
+            1,
+        )
+    };
+    if res > 32 {
+        Ok(())
+    } else {
+        Err(format!("Gagal membuka Explorer (kode {res})"))
+    }
+}
+
+fn current_local_hhmmss() -> String {
+    if let Some(f) = win32().get_local_time {
+        let mut st = SystemTimeW::default();
+        // SAFETY: `st` is stack-allocated `SYSTEMTIME` for synchronous `GetLocalTime`.
+        unsafe {
+            f(&mut st);
+        }
+        return format!("{:02}:{:02}:{:02}", st.w_hour, st.w_minute, st.w_second);
+    }
+    let secs = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .map(|d| d.as_secs())
+        .unwrap_or(0)
+        % 86_400;
+    format!("{:02}:{:02}:{:02}", secs / 3600, (secs % 3600) / 60, secs % 60)
+}
+
+fn format_localsend_batch_summary(files: &[LocalSendUploadFile], lang_en: bool) -> String {
+    let Some(first) = files.first() else {
+        return if lang_en {
+            "0 files".to_string()
+        } else {
+            "0 file".to_string()
+        };
+    };
+    let leaf = Path::new(&first.file_name)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(&first.file_name);
+    if files.len() == 1 {
+        leaf.to_string()
+    } else if lang_en {
+        format!("{leaf} (+{} more)", files.len() - 1)
+    } else {
+        format!("{leaf} (+{} lainnya)", files.len() - 1)
+    }
+}
+
+fn collect_effective_hint_ips(
+    selected_target: &RefCell<Option<LocalSendPeer>>,
+    active_hint_ips: &Arc<Mutex<Vec<Ipv4Addr>>>,
+    rx_handle: Option<&LocalSendReceiverHandle>,
+) -> Vec<Ipv4Addr> {
+    let mut hints = Vec::new();
+    if let Some(ref peer) = *selected_target.borrow() {
+        if localsend::is_allowed_localsend_target_ipv4(peer.ip) {
+            hints.push(peer.ip);
+        }
+    }
+    if let Some(rx) = rx_handle {
+        for peer in rx.cached_peers() {
+            if localsend::is_allowed_localsend_target_ipv4(peer.ip) && !hints.contains(&peer.ip) {
+                hints.push(peer.ip);
+            }
+        }
+    }
+    if let Ok(g) = active_hint_ips.lock() {
+        for &ip in g.iter() {
+            if localsend::is_allowed_localsend_target_ipv4(ip) && !hints.contains(&ip) {
+                hints.push(ip);
+            }
+        }
+    }
+    hints
+}
+
+fn format_peer_meta_label(peer: &LocalSendPeer, lang_en: bool) -> String {
+    let proto = peer.protocol.as_str().to_ascii_uppercase();
+    let ready = if lang_en { "Ready" } else { "Siap" };
+    if !peer.device_model.is_empty() {
+        format!("{} · {} · {}", peer.device_model, proto, ready)
+    } else {
+        format!("{} · {}", proto, ready)
+    }
+}
+
+pub fn format_localsend_card1_subtitle(
+    peer: Option<&LocalSendPeer>,
+    has_error: bool,
+    lang_en: bool,
+) -> String {
+    if let Some(p) = peer {
+        return format_peer_meta_label(p, lang_en);
+    }
+    if has_error {
+        if lang_en {
+            "No active device detected (see Status below)".to_string()
+        } else {
+            "Belum ada perangkat aktif (lihat Status di bawah)".to_string()
+        }
+    } else if lang_en {
+        "Open LocalSend on iPhone, then tap Rescan".to_string()
+    } else {
+        "Buka LocalSend di iPhone, lalu klik Pindai Ulang".to_string()
+    }
+}
+
+fn sync_ls_hint_ips_from_summary(hint_ips: &Arc<Mutex<Vec<Ipv4Addr>>>, sum: &LaunchpadDeviceSummary) {
+    let mut parsed = Vec::new();
+    if let Some(ip_str) = sum.selected_ip.as_deref() {
+        if let Ok(ip) = ip_str.trim().parse::<Ipv4Addr>() {
+            if localsend::is_allowed_localsend_target_ipv4(ip) && !parsed.contains(&ip) {
+                parsed.push(ip);
+            }
+        }
+    }
+    for ip_str in &sum.known_ips {
+        if let Ok(ip) = ip_str.trim().parse::<Ipv4Addr>() {
+            if localsend::is_allowed_localsend_target_ipv4(ip) && !parsed.contains(&ip) {
+                parsed.push(ip);
+            }
+        }
+    }
+    if let Ok(mut g) = hint_ips.lock() {
+        *g = parsed;
+    }
+}
+
+enum LocalSendWorkerRequest {
+    AutoResolve {
+        files: Vec<LocalSendUploadFile>,
+        known_peer: Option<LocalSendPeer>,
+        selected_udid: String,
+        preferred_model: String,
+        active_hint_ips: Vec<Ipv4Addr>,
+        lang_en: bool,
+    },
+    ScanPeers {
+        selected_udid: String,
+        preferred_model: String,
+        active_hint_ips: Vec<Ipv4Addr>,
+        lang_en: bool,
+    },
+    SendToPeer {
+        peer: LocalSendPeer,
+        files: Vec<LocalSendUploadFile>,
+        pin: Option<String>,
+    },
+}
+
+struct BusyResetGuard(Arc<AtomicBool>);
+
+impl Drop for BusyResetGuard {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
+
+fn spawn_localsend_worker(
+    req: LocalSendWorkerRequest,
+    fingerprint: Arc<String>,
+    busy: Arc<AtomicBool>,
+    cancel_flag: Arc<AtomicBool>,
+    abort_slot: ActiveRequestAbortSlot,
+    ui_tx: mpsc::SyncSender<LocalSendProgressEvent>,
+    scan_in_flight: Option<Arc<AtomicBool>>,
+) -> bool {
+    if busy.swap(true, Ordering::SeqCst) {
+        return false;
+    }
+    cancel_flag.store(false, Ordering::SeqCst);
+    let _ = std::thread::Builder::new()
+        .name("localsend-sender".to_string())
+        .spawn(move || {
+            let _busy_guard = BusyResetGuard(busy);
+            let _scan_guard = scan_in_flight.map(BusyResetGuard);
+            let send_ev = |ev: LocalSendProgressEvent| {
+                if matches!(ev, LocalSendProgressEvent::Uploading { .. }) {
+                    let _ = ui_tx.try_send(ev);
+                } else {
+                    let _ = ui_tx.send(ev);
+                }
+            };
+            match req {
+                LocalSendWorkerRequest::AutoResolve {
+                    files,
+                    known_peer,
+                    selected_udid,
+                    preferred_model,
+                    active_hint_ips,
+                    lang_en,
+                } => {
+                    if let Some(target_peer) = known_peer {
+                        match localsend::execute_localsend_transfer_to_peer_classified(
+                            &target_peer,
+                            &files,
+                            None,
+                            &fingerprint,
+                            &cancel_flag,
+                            &abort_slot,
+                            false,
+                            send_ev,
+                        ) {
+                            localsend::LocalSendDirectTransferOutcome::Completed
+                            | localsend::LocalSendDirectTransferOutcome::ProtocolOrSessionError(
+                                _,
+                            ) => {
+                                return;
+                            }
+                            localsend::LocalSendDirectTransferOutcome::NetworkUnreachable {
+                                ..
+                            } => {}
+                        }
+                    }
+                    send_ev(LocalSendProgressEvent::Discovering);
+                    match localsend::resolve_target_peers_with_hints(
+                        Some(&selected_udid),
+                        Some(&preferred_model),
+                        &active_hint_ips,
+                        &fingerprint,
+                        &cancel_flag,
+                        &abort_slot,
+                    ) {
+                        Ok(peers) if peers.len() == 1 => {
+                            let _ = localsend::execute_localsend_transfer_to_peer(
+                                &peers[0],
+                                &files,
+                                None,
+                                &fingerprint,
+                                &cancel_flag,
+                                &abort_slot,
+                                send_ev,
+                            );
+                        }
+                        Ok(peers) if peers.len() >= 2 => {
+                            send_ev(LocalSendProgressEvent::SelectPeer { peers });
+                        }
+                        Ok(_) => {
+                            let msg = localsend::format_localsend_diag_error(
+                                &localsend::LocalSendDiagError::NoPeerFoundOnLan {
+                                    probed_count: active_hint_ips.len(),
+                                    last_error: None,
+                                },
+                                lang_en,
+                            );
+                            send_ev(LocalSendProgressEvent::Error { message: msg });
+                        }
+                        Err(diag_err) => {
+                            if cancel_flag.load(Ordering::Acquire)
+                                || matches!(diag_err, localsend::LocalSendDiagError::Cancelled)
+                            {
+                                send_ev(LocalSendProgressEvent::Cancelled {
+                                    message: localsend::format_localsend_diag_error(
+                                        &localsend::LocalSendDiagError::Cancelled,
+                                        lang_en,
+                                    ),
+                                });
+                            } else {
+                                send_ev(LocalSendProgressEvent::Error {
+                                    message: localsend::format_localsend_diag_error(
+                                        &diag_err,
+                                        lang_en,
+                                    ),
+                                });
+                            }
+                        }
+                    }
+                }
+                LocalSendWorkerRequest::ScanPeers {
+                    selected_udid,
+                    preferred_model,
+                    active_hint_ips,
+                    lang_en,
+                } => {
+                    match localsend::scan_localsend_peers(
+                        Some(&selected_udid),
+                        Some(&preferred_model),
+                        &active_hint_ips,
+                        &fingerprint,
+                        &cancel_flag,
+                        &abort_slot,
+                    ) {
+                        Ok(peers) => {
+                            send_ev(LocalSendProgressEvent::ScanCompleted {
+                                peers,
+                                error: None,
+                            });
+                        }
+                        Err(diag_err) => {
+                            let msg = if cancel_flag.load(Ordering::Acquire)
+                                || matches!(diag_err, localsend::LocalSendDiagError::Cancelled)
+                            {
+                                None
+                            } else {
+                                Some(localsend::format_localsend_diag_error(&diag_err, lang_en))
+                            };
+                            send_ev(LocalSendProgressEvent::ScanCompleted {
+                                peers: Vec::new(),
+                                error: msg,
+                            });
+                        }
+                    }
+                }
+                LocalSendWorkerRequest::SendToPeer { peer, files, pin } => {
+                    let _ = localsend::execute_localsend_transfer_to_peer(
+                        &peer,
+                        &files,
+                        pin.as_deref(),
+                        &fingerprint,
+                        &cancel_flag,
+                        &abort_slot,
+                        send_ev,
+                    );
+                }
+            }
+        });
+    true
+}
+
+fn format_single_size_compact(bytes: u64) -> String {
+    if bytes >= 1_048_576 {
+        format!("{:.1} MB", bytes as f64 / 1_048_576.0)
+    } else if bytes > 0 {
+        format!("{} KB", bytes.div_ceil(1024))
+    } else {
+        "0 KB".to_string()
+    }
+}
+
+fn format_byte_pair_compact(done: u64, total: u64) -> String {
+    if total >= 1_048_576 {
+        let s_mb = done as f64 / 1_048_576.0;
+        let t_mb = total as f64 / 1_048_576.0;
+        format!("{s_mb:.1} / {t_mb:.1} MB")
+    } else if total > 0 {
+        let s_kb = done.div_ceil(1024);
+        let t_kb = total.div_ceil(1024);
+        format!("{s_kb} / {t_kb} KB")
+    } else {
+        "0 KB".to_string()
+    }
+}
+
+fn format_speed_compact(bps: u64) -> String {
+    if bps >= 1_048_576 {
+        format!("{:.1} MB/s", bps as f64 / 1_048_576.0)
+    } else if bps > 0 {
+        format!("{} KB/s", bps.div_ceil(1024))
+    } else {
+        "0 KB/s".to_string()
+    }
+}
+
+fn format_eta_compact(eta_secs: Option<u64>, lang_en: bool) -> Option<String> {
+    let secs = eta_secs?;
+    if secs >= 60 {
+        let mins = secs / 60;
+        let rem = secs % 60;
+        Some(if lang_en {
+            format!("{mins}m {rem}s left")
+        } else {
+            format!("sisa {mins} mnt {rem} dtk")
+        })
+    } else {
+        Some(if lang_en {
+            format!("{secs}s left")
+        } else {
+            format!("sisa {secs} dtk")
+        })
+    }
+}
+
+pub fn format_localsend_telemetry_lines(
+    p: &LocalSendTransferProgress,
+    lang_en: bool,
+) -> (String, String, f32) {
+    let idx = p.file_index.max(1);
+    let total_files = p.file_count.max(1);
+    let verb = match (p.direction, lang_en) {
+        (LocalSendTransferDirection::Sending, true) => "Sending",
+        (LocalSendTransferDirection::Sending, false) => "Mengirim",
+        (LocalSendTransferDirection::Receiving, true) => "Receiving",
+        (LocalSendTransferDirection::Receiving, false) => "Menerima",
+    };
+    let leaf = Path::new(&p.current_file)
+        .file_name()
+        .and_then(|s| s.to_str())
+        .filter(|s| !s.is_empty())
+        .unwrap_or(p.current_file.as_str());
+    let title = format!("{verb} {idx}/{total_files} · {leaf}");
+    let pct = p.percent.clamp(0.0, 100.0);
+    let ratio = (pct / 100.0).clamp(0.0, 1.0);
+    let speed = format_speed_compact(p.speed_bytes_per_sec);
+    let bytes_pair = format_byte_pair_compact(p.bytes_transferred, p.total_bytes);
+    let detail = if let Some(eta) = format_eta_compact(p.eta_secs, lang_en) {
+        format!("{:.0}% · {speed} · {eta} · {bytes_pair}", pct)
+    } else {
+        format!("{:.0}% · {speed} · {bytes_pair}", pct)
+    };
+    (title, detail, ratio)
+}
+
+pub fn sanitize_pasteboard_error_for_ui(raw_err: &str, is_en: bool) -> &'static str {
+    let lower = raw_err.to_ascii_lowercase();
+    if lower.contains("timedout") || lower.contains("timed out") || lower.contains("timeout") {
+        return if is_en {
+            "Clipboard sync timed out, retrying..."
+        } else {
+            "Sinkronisasi clipboard lambat, mencoba ulang..."
+        };
+    }
+    if pasteboard::is_transient_xpc_transport_error(raw_err)
+        || lower.contains("disconnect")
+        || lower.contains("closed")
+    {
+        return if is_en {
+            "Reconnecting clipboard channel..."
+        } else {
+            "Menyambung ulang saluran clipboard..."
+        };
+    }
+    if lower.contains("unavailable")
+        || lower.contains("unsupported")
+        || lower.contains("absent")
+        || lower.contains("not ready")
+        || lower.contains("no active")
+        || lower.contains("belum siap")
+    {
+        return if is_en {
+            "CoreDevice Pasteboard unavailable (fallback mode)"
+        } else {
+            "Pasteboard CoreDevice belum siap (mode fallback)"
+        };
+    }
+    if (lower.contains("image") || lower.contains("gambar"))
+        && (lower.contains("20 mb")
+            || lower.contains("20971520")
+            || lower.contains("limit")
+            || lower.contains("exceeds")
+            || lower.contains("melebihi"))
+    {
+        return if is_en {
+            "Clipboard image exceeds 20 MB limit"
+        } else {
+            "Gambar clipboard melebihi batas 20 MB"
+        };
+    }
+    if (lower.contains("text") || lower.contains("teks"))
+        && (lower.contains("2 mb")
+            || lower.contains("2097152")
+            || lower.contains("limit")
+            || lower.contains("exceeds")
+            || lower.contains("melebihi"))
+    {
+        return if is_en {
+            "Clipboard text exceeds 2 MB limit"
+        } else {
+            "Teks clipboard melebihi batas 2 MB"
+        };
+    }
+    if is_en {
+        "Clipboard sync temporarily interrupted"
+    } else {
+        "Sinkronisasi clipboard sementara terkendala"
+    }
+}
+
+pub fn format_clipboard_sync_status_text(
+    cap: PasteboardCapability,
+    enabled: bool,
+    lang_en: bool,
+    custom_err: Option<&str>,
+) -> (&'static str, String) {
+    if !enabled {
+        return (
+            "paused",
+            if lang_en {
+                "Auto-sync paused".to_string()
+            } else {
+                "Sinkronisasi otomatis dimatikan".to_string()
+            },
+        );
+    }
+    if let Some(err) = custom_err.map(str::trim).filter(|s| !s.is_empty()) {
+        return (
+            "error",
+            sanitize_pasteboard_error_for_ui(err, lang_en).to_string(),
+        );
+    }
+    match cap {
+        PasteboardCapability::Supported => (
+            "active",
+            if lang_en {
+                "CoreDevice Pasteboard Active (Text & Image)".to_string()
+            } else {
+                "CoreDevice Pasteboard Aktif (Teks & Gambar)".to_string()
+            },
+        ),
+        PasteboardCapability::Unsupported => (
+            "unsupported",
+            if lang_en {
+                "PasteboardService unavailable; Ctrl+V uses HID typing fallback".to_string()
+            } else {
+                "PasteboardService tidak tersedia; Ctrl+V tetap memakai ketik HID".to_string()
+            },
+        ),
+        PasteboardCapability::Idle => (
+            "idle",
+            if lang_en {
+                "Standby: ready when iPhone mirroring starts".to_string()
+            } else {
+                "Siaga: aktif otomatis saat mirroring berjalan".to_string()
+            },
+        ),
+    }
+}
+
+pub fn recover_clipboard_sync_banner_if_error(
+    current_state: &str,
+    cap: PasteboardCapability,
+    enabled: bool,
+    lang_en: bool,
+) -> Option<(&'static str, String)> {
+    if current_state == "error" && enabled && cap == PasteboardCapability::Supported {
+        Some(format_clipboard_sync_status_text(cap, enabled, lang_en, None))
+    } else {
+        None
+    }
+}
+
+pub fn format_localsend_receiver_status_text(
+    status: &LocalSendReceiverStatus,
+    lang_en: bool,
+) -> (&'static str, String) {
+    match status {
+        LocalSendReceiverStatus::Active { port, alias } => (
+            "active",
+            if lang_en {
+                format!("Active on port {port} · Alias: {alias}")
+            } else {
+                format!("Aktif di port {port} · Alias: {alias}")
+            },
+        ),
+        LocalSendReceiverStatus::Stopped => (
+            "stopped",
+            if lang_en {
+                "Receiver paused (iPhone to PC off).".to_string()
+            } else {
+                "Penerima nonaktif (terima dari iPhone mati).".to_string()
+            },
+        ),
+        LocalSendReceiverStatus::PortInUse { port } => (
+            "port_in_use",
+            if lang_en {
+                format!("Port {port} is used by another LocalSend app.")
+            } else {
+                format!("Port {port} sedang dipakai aplikasi LocalSend lain.")
+            },
+        ),
+        LocalSendReceiverStatus::Error(msg) => ("error", msg.clone()),
+    }
+}
+
+fn persist_localsend_setting_async(
+    state: &Arc<Mutex<server_v4::AppState>>,
+    web_dir: &Path,
+    key: &'static str,
+    value: serde_json::Value,
+) {
+    let mut map = serde_json::Map::new();
+    map.insert(key.to_string(), value);
+    let Ok(body) = serde_json::to_string(&serde_json::Value::Object(map)) else {
+        return;
+    };
+    let st_t = state.clone();
+    let wd_t = web_dir.to_path_buf();
+    let _ = std::thread::Builder::new()
+        .name("localsend-settings-save".to_string())
+        .spawn(move || {
+            let _ = inprocess_api(&st_t, &wd_t, "POST", "/api/settings", &body);
+        });
+}
+
+fn start_localsend_receiver_instance(
+    receive_dir: PathBuf,
+    quick_save: bool,
+    ui_tx: &mpsc::SyncSender<LocalSendProgressEvent>,
+    receiver_slot: &RefCell<Option<LocalSendReceiverHandle>>,
+) {
+    if let Some(mut existing) = receiver_slot.borrow_mut().take() {
+        existing.stop();
+    }
+    let cfg = LocalSendReceiverConfig {
+        bind_addr: Ipv4Addr::UNSPECIFIED,
+        port: LOCALSEND_DEFAULT_PORT,
+        alias: "iPhone Link PC".to_string(),
+        receive_dir,
+        quick_save,
+        enable_multicast: true,
+    };
+    match LocalSendReceiverHandle::start(cfg, ui_tx.clone()) {
+        Ok(handle) => {
+            *receiver_slot.borrow_mut() = Some(handle);
+        }
+        Err(status) => {
+            let _ = ui_tx.try_send(LocalSendProgressEvent::ReceiverStatusChanged(status));
+        }
+    }
+}
+
+fn format_localsend_transfer_detail(
+    idx: usize,
+    total_files: usize,
+    sent: u64,
+    total_bytes: u64,
+) -> (String, f32) {
+    let pct = if total_bytes > 0 {
+        ((sent as f64 / total_bytes as f64) * 100.0).clamp(0.0, 100.0)
+    } else {
+        100.0
+    };
+    let ratio = (pct as f32 / 100.0).clamp(0.0, 1.0);
+    let size_text = format!("{} ({:.0}%)", format_byte_pair_compact(sent, total_bytes), pct);
+    let text = if total_files > 1 {
+        format!("[{idx}/{total_files}] {size_text}")
+    } else {
+        size_text
+    };
+    (text, ratio)
+}
+
+fn push_localsend_session_history(
+    u: &MainWindow,
+    history: &RefCell<VecDeque<LocalSendHistoryItem>>,
+    summary: String,
+    detail: String,
+    status: &'static str,
+) {
+    let mut q = history.borrow_mut();
+    q.push_front(LocalSendHistoryItem {
+        summary: SharedString::from(summary),
+        detail: SharedString::from(detail),
+        status: SharedString::from(status),
+        time_label: SharedString::from(current_local_hhmmss()),
+    });
+    while q.len() > 5 {
+        q.pop_back();
+    }
+    let items: Vec<LocalSendHistoryItem> = q.iter().cloned().collect();
+    drop(q);
+    u.set_localsend_history(ModelRc::new(VecModel::from(items)));
+}
+
+fn peer_matches_selected(peer: &LocalSendPeer, selected: &LocalSendPeer) -> bool {
+    if !peer.fingerprint.is_empty() && !selected.fingerprint.is_empty() {
+        peer.ip == selected.ip && peer.fingerprint == selected.fingerprint
+    } else {
+        peer.ip == selected.ip && peer.alias == selected.alias
+    }
+}
+
+fn build_localsend_peer_items(
+    peers: &[LocalSendPeer],
+    selected: Option<&LocalSendPeer>,
+) -> Vec<LocalSendPeerItem> {
+    peers
+        .iter()
+        .enumerate()
+        .map(|(idx, p)| {
+            let is_sel = match selected {
+                Some(sel) => peer_matches_selected(p, sel),
+                None => idx == 0,
+            };
+            LocalSendPeerItem {
+                alias: SharedString::from(p.alias.as_str()),
+                ip: SharedString::from(""),
+                port: i32::from(p.port),
+                protocol: SharedString::from(p.protocol.as_str().to_ascii_uppercase()),
+                model: SharedString::from(p.device_model.as_str()),
+                device_type: SharedString::from(p.device_type.as_str()),
+                selected: is_sel,
+            }
+        })
+        .collect()
+}
+
+#[allow(clippy::too_many_arguments)]
+fn apply_localsend_event_to_ui(
+    u: &MainWindow,
+    ev: LocalSendProgressEvent,
+    overlay_vis: &AtomicBool,
+    overlay_exp: &AtomicBool,
+    pin_edit: &AtomicBool,
+    sub_ls_pin: &AtomicBool,
+    pending_peers: &RefCell<Vec<LocalSendPeer>>,
+    selected_target: &RefCell<Option<LocalSendPeer>>,
+    pin_target: &RefCell<Option<LocalSendPeer>>,
+    active_offer_session: &RefCell<Option<String>>,
+    history: &RefCell<VecDeque<LocalSendHistoryItem>>,
+    batch_label: &RefCell<String>,
+    auto_dismiss_at: &Cell<Option<Instant>>,
+) {
+    let lang_en = u.get_lang_en();
+    let sync_vis = |vis_logical: bool| {
+        overlay_vis.store(
+            should_show_floating_localsend_pill(
+                vis_logical,
+                u.get_drawer_open(),
+                u.get_drawer_mode().as_str(),
+            ),
+            Ordering::SeqCst,
+        );
+    };
+    match ev {
+        LocalSendProgressEvent::Discovering => {
+            auto_dismiss_at.set(None);
+            overlay_exp.store(false, Ordering::SeqCst);
+            pin_edit.store(false, Ordering::SeqCst);
+            sub_ls_pin.store(false, Ordering::SeqCst);
+            u.set_localsend_pin_editing(false);
+            u.set_localsend_visible(true);
+            sync_vis(true);
+            u.set_localsend_kind(SharedString::from("discovering"));
+            u.set_localsend_title(SharedString::from(if lang_en {
+                "Finding iPhone LocalSend..."
+            } else {
+                "Mencari LocalSend di iPhone..."
+            }));
+            u.set_localsend_detail(SharedString::from(if lang_en {
+                "Probing LAN Wi-Fi and multicast 53317..."
+            } else {
+                "Memindai Wi-Fi LAN dan multicast 53317..."
+            }));
+            u.set_localsend_progress(0.15);
+        }
+        LocalSendProgressEvent::ScanCompleted { peers, error } => {
+            u.set_localsend_scanning(false);
+            pin_edit.store(false, Ordering::SeqCst);
+            sub_ls_pin.store(false, Ordering::SeqCst);
+            u.set_localsend_pin_editing(false);
+            if peers.is_empty() {
+                *pending_peers.borrow_mut() = Vec::new();
+                *selected_target.borrow_mut() = None;
+                u.set_localsend_peers(ModelRc::new(VecModel::default()));
+                u.set_localsend_target_online(false);
+                u.set_localsend_target_alias(SharedString::from(""));
+                u.set_localsend_target_meta(SharedString::from(format_localsend_card1_subtitle(
+                    None,
+                    error.is_some(),
+                    lang_en,
+                )));
+                if let Some(err_msg) = error {
+                    if u.get_drawer_open()
+                        && u.get_drawer_mode() == "localsend"
+                        && matches!(u.get_localsend_kind().as_str(), "idle" | "error")
+                    {
+                        u.set_localsend_kind(SharedString::from("error"));
+                        u.set_localsend_title(SharedString::from(if lang_en {
+                            "LocalSend Scan Result"
+                        } else {
+                            "Hasil Pindai LocalSend"
+                        }));
+                        u.set_localsend_detail(SharedString::from(err_msg));
+                        u.set_localsend_progress(0.0);
+                    }
+                }
+            } else {
+                let prev_sel = selected_target.borrow().clone();
+                let chosen = prev_sel
+                    .as_ref()
+                    .and_then(|sel| peers.iter().find(|p| peer_matches_selected(p, sel)))
+                    .unwrap_or(&peers[0])
+                    .clone();
+                let items = build_localsend_peer_items(&peers, Some(&chosen));
+                *pending_peers.borrow_mut() = peers.clone();
+                *selected_target.borrow_mut() = Some(chosen.clone());
+                u.set_localsend_peers(ModelRc::new(VecModel::from(items)));
+                u.set_localsend_target_alias(SharedString::from(chosen.alias.as_str()));
+                u.set_localsend_target_meta(SharedString::from(format_peer_meta_label(
+                    &chosen, lang_en,
+                )));
+                u.set_localsend_target_online(true);
+                if u.get_drawer_open()
+                    && u.get_drawer_mode() == "localsend"
+                    && u.get_localsend_kind() == "error"
+                {
+                    u.set_localsend_visible(false);
+                    u.set_localsend_kind(SharedString::from("idle"));
+                    u.set_localsend_detail(SharedString::from(""));
+                }
+            }
+            sync_vis(u.get_localsend_visible());
+        }
+        LocalSendProgressEvent::SelectPeer { peers } => {
+            auto_dismiss_at.set(None);
+            let sel_ref = selected_target.borrow();
+            let items = build_localsend_peer_items(&peers, sel_ref.as_ref());
+            drop(sel_ref);
+            *pending_peers.borrow_mut() = peers;
+            overlay_exp.store(true, Ordering::SeqCst);
+            pin_edit.store(false, Ordering::SeqCst);
+            sub_ls_pin.store(false, Ordering::SeqCst);
+            u.set_localsend_pin_editing(false);
+            u.set_localsend_peers(ModelRc::new(VecModel::from(items)));
+            u.set_localsend_visible(true);
+            sync_vis(true);
+            u.set_localsend_kind(SharedString::from("select_peer"));
+            u.set_localsend_title(SharedString::from(if lang_en {
+                "Choose Target iPhone"
+            } else {
+                "Pilih iPhone Tujuan"
+            }));
+            u.set_localsend_detail(SharedString::from(if lang_en {
+                "Multiple LocalSend devices found on LAN"
+            } else {
+                "Ditemukan beberapa perangkat LocalSend di LAN"
+            }));
+            u.set_localsend_progress(0.0);
+        }
+        LocalSendProgressEvent::WaitingAccept {
+            peer_alias,
+            file_count,
+            total_bytes,
+        } => {
+            auto_dismiss_at.set(None);
+            overlay_exp.store(false, Ordering::SeqCst);
+            pin_edit.store(false, Ordering::SeqCst);
+            sub_ls_pin.store(false, Ordering::SeqCst);
+            u.set_localsend_pin_editing(false);
+            u.set_localsend_target_alias(SharedString::from(peer_alias.as_str()));
+            u.set_localsend_target_online(true);
+            u.set_localsend_visible(true);
+            sync_vis(true);
+            u.set_localsend_kind(SharedString::from("waiting_accept"));
+            u.set_localsend_title(SharedString::from(if lang_en {
+                format!("Waiting for {peer_alias}...")
+            } else {
+                format!("Menunggu konfirmasi di {peer_alias}...")
+            }));
+            let (sz_detail, _) = format_localsend_transfer_detail(1, file_count, total_bytes, total_bytes);
+            u.set_localsend_detail(SharedString::from(if lang_en {
+                format!("{file_count} item(s) - {sz_detail} - Tap Accept on iPhone")
+            } else {
+                format!("{file_count} file - {sz_detail} - Ketuk Terima di iPhone")
+            }));
+            u.set_localsend_progress(0.25);
+        }
+        LocalSendProgressEvent::PinRequired { peer, message } => {
+            auto_dismiss_at.set(None);
+            *pin_target.borrow_mut() = Some(peer.clone());
+            *selected_target.borrow_mut() = Some(peer);
+            overlay_exp.store(true, Ordering::SeqCst);
+            u.set_localsend_visible(true);
+            sync_vis(true);
+            u.set_localsend_kind(SharedString::from("pin_required"));
+            u.set_localsend_title(SharedString::from(if lang_en {
+                "LocalSend PIN Required"
+            } else {
+                "Diperlukan PIN LocalSend"
+            }));
+            u.set_localsend_detail(SharedString::from(message));
+            u.set_localsend_progress(0.0);
+        }
+        LocalSendProgressEvent::Uploading {
+            peer_alias,
+            file_index,
+            file_count,
+            current_file,
+            bytes_sent,
+            total_bytes,
+            speed_bytes_per_sec,
+            eta_secs,
+        } => {
+            let pct = if total_bytes > 0 {
+                ((bytes_sent as f64 / total_bytes as f64) * 100.0).clamp(0.0, 100.0) as f32
+            } else {
+                100.0
+            };
+            let prog = LocalSendTransferProgress {
+                direction: LocalSendTransferDirection::Sending,
+                peer_alias,
+                file_index,
+                file_count,
+                current_file,
+                bytes_transferred: bytes_sent,
+                total_bytes,
+                percent: pct,
+                speed_bytes_per_sec,
+                eta_secs,
+            };
+            *active_offer_session.borrow_mut() = None;
+            auto_dismiss_at.set(None);
+            overlay_exp.store(false, Ordering::SeqCst);
+            pin_edit.store(false, Ordering::SeqCst);
+            sub_ls_pin.store(false, Ordering::SeqCst);
+            u.set_localsend_pin_editing(false);
+            u.set_localsend_offer_title(SharedString::from(""));
+            u.set_localsend_offer_detail(SharedString::from(""));
+            u.set_localsend_visible(true);
+            sync_vis(true);
+            u.set_localsend_kind(SharedString::from("uploading"));
+            let (title, detail, ratio) = format_localsend_telemetry_lines(&prog, lang_en);
+            u.set_localsend_title(SharedString::from(title));
+            u.set_localsend_detail(SharedString::from(detail));
+            u.set_localsend_progress(ratio);
+        }
+        LocalSendProgressEvent::IncomingOffer {
+            session_id,
+            peer_alias,
+            peer_model,
+            file_count,
+            total_bytes,
+            preview_names,
+        } => {
+            *active_offer_session.borrow_mut() = Some(session_id);
+            auto_dismiss_at.set(None);
+            overlay_exp.store(false, Ordering::SeqCst);
+            pin_edit.store(false, Ordering::SeqCst);
+            sub_ls_pin.store(false, Ordering::SeqCst);
+            u.set_localsend_pin_editing(false);
+            u.set_localsend_visible(true);
+            sync_vis(true);
+            u.set_localsend_kind(SharedString::from("incoming_offer"));
+            let card_title = if lang_en {
+                format!("Incoming from {peer_alias}")
+            } else {
+                format!("Kiriman masuk dari {peer_alias}")
+            };
+            let offer_title = if peer_model.trim().is_empty() {
+                if lang_en {
+                    format!("{peer_alias} wants to send {file_count} file(s)")
+                } else {
+                    format!("{peer_alias} ingin mengirim {file_count} file")
+                }
+            } else if lang_en {
+                format!("{peer_alias} ({peer_model}) wants to send {file_count} file(s)")
+            } else {
+                format!("{peer_alias} ({peer_model}) ingin mengirim {file_count} file")
+            };
+            let sz = format_single_size_compact(total_bytes);
+            let mut names_vec: Vec<&str> = preview_names
+                .iter()
+                .filter_map(|n| Path::new(n).file_name().and_then(|s| s.to_str()))
+                .filter(|s| !s.is_empty())
+                .take(2)
+                .collect();
+            if names_vec.is_empty() {
+                for n in preview_names.iter().take(2) {
+                    if !n.is_empty() {
+                        names_vec.push(n.as_str());
+                    }
+                }
+            }
+            let preview_str = if names_vec.is_empty() {
+                String::new()
+            } else if preview_names.len() > 2 {
+                format!("{} (+{})", names_vec.join(", "), preview_names.len() - 2)
+            } else {
+                names_vec.join(", ")
+            };
+            let detail = if preview_str.is_empty() {
+                format!("{file_count} file · {sz}")
+            } else {
+                format!("{file_count} file · {sz} · {preview_str}")
+            };
+            u.set_localsend_title(SharedString::from(card_title));
+            u.set_localsend_detail(SharedString::from(detail.as_str()));
+            u.set_localsend_offer_title(SharedString::from(offer_title));
+            u.set_localsend_offer_detail(SharedString::from(detail));
+            u.set_localsend_progress(0.0);
+        }
+        LocalSendProgressEvent::Receiving(prog) => {
+            *active_offer_session.borrow_mut() = None;
+            auto_dismiss_at.set(None);
+            overlay_exp.store(false, Ordering::SeqCst);
+            pin_edit.store(false, Ordering::SeqCst);
+            sub_ls_pin.store(false, Ordering::SeqCst);
+            u.set_localsend_pin_editing(false);
+            u.set_localsend_offer_title(SharedString::from(""));
+            u.set_localsend_offer_detail(SharedString::from(""));
+            u.set_localsend_visible(true);
+            sync_vis(true);
+            u.set_localsend_kind(SharedString::from("receiving"));
+            let (title, detail, ratio) = format_localsend_telemetry_lines(&prog, lang_en);
+            u.set_localsend_title(SharedString::from(title));
+            u.set_localsend_detail(SharedString::from(detail));
+            u.set_localsend_progress(ratio);
+        }
+        LocalSendProgressEvent::ReceiveDone {
+            peer_alias,
+            files_received,
+            total_bytes,
+            saved_names,
+        } => {
+            *active_offer_session.borrow_mut() = None;
+            overlay_exp.store(false, Ordering::SeqCst);
+            pin_edit.store(false, Ordering::SeqCst);
+            sub_ls_pin.store(false, Ordering::SeqCst);
+            u.set_localsend_pin_editing(false);
+            u.set_localsend_offer_title(SharedString::from(""));
+            u.set_localsend_offer_detail(SharedString::from(""));
+            u.set_localsend_visible(true);
+            sync_vis(true);
+            u.set_localsend_kind(SharedString::from("done"));
+            u.set_localsend_title(SharedString::from(if lang_en {
+                format!("Received {files_received} file(s) from {peer_alias}")
+            } else {
+                format!("Diterima {files_received} file dari {peer_alias}")
+            }));
+            let sz = format_single_size_compact(total_bytes);
+            let first_leaf = saved_names
+                .first()
+                .and_then(|n| Path::new(n).file_name().and_then(|s| s.to_str()))
+                .filter(|s| !s.is_empty())
+                .unwrap_or("LocalSend");
+            let sum_core = if files_received <= 1 {
+                first_leaf.to_string()
+            } else if lang_en {
+                format!("{first_leaf} (+{} more)", files_received - 1)
+            } else {
+                format!("{first_leaf} (+{} lainnya)", files_received - 1)
+            };
+            let prefix = if lang_en { "[Received]" } else { "[Terima]" };
+            u.set_localsend_detail(SharedString::from(format!("{sum_core} · {sz}")));
+            u.set_localsend_progress(1.0);
+            push_localsend_session_history(
+                u,
+                history,
+                format!("{prefix} {sum_core}"),
+                format!("{peer_alias} · {sz}"),
+                "ok",
+            );
+            auto_dismiss_at.set(Some(Instant::now() + Duration::from_millis(3500)));
+        }
+        LocalSendProgressEvent::ReceiverStatusChanged(status) => {
+            let (state_key, text) = format_localsend_receiver_status_text(&status, lang_en);
+            u.set_localsend_receiver_state(SharedString::from(state_key));
+            u.set_localsend_receiver_status(SharedString::from(text));
+        }
+        LocalSendProgressEvent::Done {
+            peer_alias,
+            files_sent,
+            total_bytes,
+        } => {
+            *active_offer_session.borrow_mut() = None;
+            overlay_exp.store(false, Ordering::SeqCst);
+            pin_edit.store(false, Ordering::SeqCst);
+            sub_ls_pin.store(false, Ordering::SeqCst);
+            *pin_target.borrow_mut() = None;
+            u.set_localsend_pin_editing(false);
+            u.set_localsend_pin_input(SharedString::from(""));
+            u.set_localsend_offer_title(SharedString::from(""));
+            u.set_localsend_offer_detail(SharedString::from(""));
+            u.set_localsend_target_alias(SharedString::from(peer_alias.as_str()));
+            u.set_localsend_target_online(true);
+            u.set_localsend_visible(true);
+            sync_vis(true);
+            u.set_localsend_kind(SharedString::from("done"));
+            u.set_localsend_title(SharedString::from(if lang_en {
+                format!("Sent {files_sent} file(s) to {peer_alias}")
+            } else {
+                format!("Terkirim {files_sent} file ke {peer_alias}")
+            }));
+            let (sz, _) = format_localsend_transfer_detail(1, 1, total_bytes, total_bytes);
+            u.set_localsend_detail(SharedString::from(sz.clone()));
+            u.set_localsend_progress(1.0);
+            let sum_core = {
+                let s = batch_label.borrow().clone();
+                if s.is_empty() {
+                    if lang_en {
+                        format!("{files_sent} file(s)")
+                    } else {
+                        format!("{files_sent} file")
+                    }
+                } else {
+                    s
+                }
+            };
+            let prefix = if lang_en { "[Sent]" } else { "[Kirim]" };
+            push_localsend_session_history(
+                u,
+                history,
+                format!("{prefix} {sum_core}"),
+                format!("{peer_alias} · {sz}"),
+                "ok",
+            );
+            auto_dismiss_at.set(Some(Instant::now() + Duration::from_millis(3500)));
+        }
+        LocalSendProgressEvent::Cancelled { message } => {
+            *active_offer_session.borrow_mut() = None;
+            overlay_exp.store(false, Ordering::SeqCst);
+            pin_edit.store(false, Ordering::SeqCst);
+            sub_ls_pin.store(false, Ordering::SeqCst);
+            u.set_localsend_pin_editing(false);
+            u.set_localsend_offer_title(SharedString::from(""));
+            u.set_localsend_offer_detail(SharedString::from(""));
+            u.set_localsend_visible(true);
+            sync_vis(true);
+            u.set_localsend_kind(SharedString::from("error"));
+            u.set_localsend_title(SharedString::from(if lang_en {
+                "Transfer Cancelled"
+            } else {
+                "Pengiriman Dibatalkan"
+            }));
+            u.set_localsend_detail(SharedString::from(message.as_str()));
+            u.set_localsend_progress(0.0);
+            let sum_lbl = {
+                let s = batch_label.borrow().clone();
+                if s.is_empty() {
+                    if lang_en { "Cancelled".to_string() } else { "Dibatalkan".to_string() }
+                } else {
+                    s
+                }
+            };
+            push_localsend_session_history(u, history, sum_lbl, message, "cancelled");
+            auto_dismiss_at.set(Some(Instant::now() + Duration::from_millis(3500)));
+        }
+        LocalSendProgressEvent::Error { message } => {
+            *active_offer_session.borrow_mut() = None;
+            auto_dismiss_at.set(None);
+            overlay_exp.store(false, Ordering::SeqCst);
+            pin_edit.store(false, Ordering::SeqCst);
+            sub_ls_pin.store(false, Ordering::SeqCst);
+            u.set_localsend_pin_editing(false);
+            u.set_localsend_offer_title(SharedString::from(""));
+            u.set_localsend_offer_detail(SharedString::from(""));
+            u.set_localsend_visible(true);
+            sync_vis(true);
+            u.set_localsend_kind(SharedString::from("error"));
+            u.set_localsend_title(SharedString::from(if lang_en {
+                "LocalSend Transfer Failed"
+            } else {
+                "Gagal Mengirim via LocalSend"
+            }));
+            u.set_localsend_detail(SharedString::from(message.as_str()));
+            u.set_localsend_progress(0.0);
+            let sum_lbl = {
+                let s = batch_label.borrow().clone();
+                if s.is_empty() {
+                    "LocalSend".to_string()
+                } else {
+                    s
+                }
+            };
+            push_localsend_session_history(u, history, sum_lbl, message, "error");
+        }
+    }
+}
+
 #[allow(dead_code)]
 struct ParentSubclassState {
     is_fullscreen: AtomicBool,
     is_streaming_or_starting: AtomicBool,
     pin_editing: AtomicBool,
+    localsend_pin_editing: AtomicBool,
     keyboard_enabled: AtomicBool,
     phase_running: AtomicBool,
     needs_bounds_sync: AtomicBool,
@@ -1806,7 +3737,9 @@ unsafe extern "system" fn parent_hwnd_subclass_proc(
             let sx = (lparam & 0xFFFF) as i16 as i32;
             let sy = ((lparam >> 16) & 0xFFFF) as i16 as i32;
             let mut pt = WinPoint { x: sx, y: sy };
-            let _ = (api.screen_to_client)(hwnd, &mut pt);
+            if let Some(s2c) = api.screen_to_client {
+                let _ = s2c(hwnd, &mut pt);
+            }
             let (cw, _) = query_client_size(hwnd);
             let scale = query_hwnd_scale(hwnd);
             let hit = compute_top_bar_nchittest(
@@ -1832,19 +3765,25 @@ unsafe extern "system" fn parent_hwnd_subclass_proc(
         WM_SETCURSOR => {
             let area = (lparam & 0xFFFF) as isize;
             if area == HTCAPTION {
-                let cur = (api.load_cursor_w)(0, IDC_ARROW as *const u16);
-                if cur != 0 {
-                    let _ = (api.set_cursor)(cur);
+                if let (Some(load_cur), Some(set_cur)) = (api.load_cursor_w, api.set_cursor) {
+                    let cur = load_cur(0, IDC_ARROW as *const u16);
+                    if cur != 0 {
+                        let _ = set_cur(cur);
+                    }
                 }
                 return 1;
             }
             def_proc(hwnd, msg, wparam, lparam)
         }
         WM_EXITSIZEMOVE => {
-            let _ = (api.post_message_w)(hwnd, WM_CANCELMODE, 0, 0);
-            let cur = (api.load_cursor_w)(0, IDC_ARROW as *const u16);
-            if cur != 0 {
-                let _ = (api.set_cursor)(cur);
+            if let Some(post_fn) = api.post_message_w {
+                let _ = post_fn(hwnd, WM_CANCELMODE, 0, 0);
+            }
+            if let (Some(load_cur), Some(set_cur)) = (api.load_cursor_w, api.set_cursor) {
+                let cur = load_cur(0, IDC_ARROW as *const u16);
+                if cur != 0 {
+                    let _ = set_cur(cur);
+                }
             }
             st.needs_bounds_sync.store(true, Ordering::SeqCst);
             record_ui_action("window_drag_end", "", None);
@@ -1860,15 +3799,23 @@ unsafe extern "system" fn parent_hwnd_subclass_proc(
             if vk == VK_CONTROL as usize {
                 st.ctrl_down.store(true, Ordering::Relaxed);
             }
-            let ctrl = ((api.get_key_state)(VK_CONTROL) as u16 & 0x8000) != 0
+            let get_ks = |k: i32| -> i16 {
+                if let Some(f) = api.get_key_state {
+                    f(k)
+                } else {
+                    0
+                }
+            };
+            let ctrl = (get_ks(VK_CONTROL) as u16 & 0x8000) != 0
                 || st.ctrl_down.load(Ordering::Relaxed);
-            let shift = ((api.get_key_state)(VK_SHIFT) as u16 & 0x8000) != 0;
+            let shift = (get_ks(VK_SHIFT) as u16 & 0x8000) != 0;
             let alt = ((lparam & (1 << 29)) != 0)
-                || (((api.get_key_state)(VK_MENU) as u16 & 0x8000) != 0);
+                || ((get_ks(VK_MENU) as u16 & 0x8000) != 0);
             if msg == WM_SYSKEYDOWN && alt && vk == VK_F4 {
                 return def_proc(hwnd, msg, wparam, lparam);
             }
-            let pin_editing = st.pin_editing.load(Ordering::Relaxed);
+            let pin_editing =
+                st.pin_editing.load(Ordering::Relaxed) || st.localsend_pin_editing.load(Ordering::Relaxed);
             if !pin_editing && (ctrl || alt) {
                 if let Some(act) = resolve_global_shortcut(vk as u16, ctrl, alt, shift) {
                     if (lparam & 0x4000_0000) == 0 {
@@ -1899,11 +3846,18 @@ unsafe extern "system" fn parent_hwnd_subclass_proc(
             if vk == VK_CONTROL as usize {
                 st.ctrl_down.store(false, Ordering::Relaxed);
             }
-            let ctrl = ((api.get_key_state)(VK_CONTROL) as u16 & 0x8000) != 0
+            let get_ks = |k: i32| -> i16 {
+                if let Some(f) = api.get_key_state {
+                    f(k)
+                } else {
+                    0
+                }
+            };
+            let ctrl = (get_ks(VK_CONTROL) as u16 & 0x8000) != 0
                 || st.ctrl_down.load(Ordering::Relaxed);
-            let shift = ((api.get_key_state)(VK_SHIFT) as u16 & 0x8000) != 0;
+            let shift = (get_ks(VK_SHIFT) as u16 & 0x8000) != 0;
             let alt = ((lparam & (1 << 29)) != 0)
-                || (((api.get_key_state)(VK_MENU) as u16 & 0x8000) != 0);
+                || ((get_ks(VK_MENU) as u16 & 0x8000) != 0);
             st.input_router.handle_key_event(StageKeyEvent::KeyUp {
                 vk: vk as u16,
                 ctrl,
@@ -1913,11 +3867,19 @@ unsafe extern "system" fn parent_hwnd_subclass_proc(
             def_proc(hwnd, msg, wparam, lparam)
         }
         WM_CHAR => {
-            let ctrl = ((api.get_key_state)(VK_CONTROL) as u16 & 0x8000) != 0
+            let get_ks = |k: i32| -> i16 {
+                if let Some(f) = api.get_key_state {
+                    f(k)
+                } else {
+                    0
+                }
+            };
+            let ctrl = (get_ks(VK_CONTROL) as u16 & 0x8000) != 0
                 || st.ctrl_down.load(Ordering::Relaxed);
             let alt = ((lparam & (1 << 29)) != 0)
-                || (((api.get_key_state)(VK_MENU) as u16 & 0x8000) != 0);
+                || ((get_ks(VK_MENU) as u16 & 0x8000) != 0);
             if !st.pin_editing.load(Ordering::Relaxed)
+                && !st.localsend_pin_editing.load(Ordering::Relaxed)
                 && !ctrl
                 && !alt
                 && st.phase_running.load(Ordering::Relaxed)
@@ -1969,10 +3931,12 @@ fn install_parent_hwnd_subclass(hwnd: isize, st: Arc<ParentSubclassState>) -> bo
 }
 
 fn load_embedded_hicon(cx: i32, cy: i32) -> *mut c_void {
-    let api = win32();
+    let Some(load_img) = win32().load_image_w else {
+        return std::ptr::null_mut();
+    };
     unsafe {
         let hinst = GetModuleHandleW(std::ptr::null());
-        let h_res = (api.load_image_w)(hinst, 1usize as *const u16, IMAGE_ICON, cx, cy, LR_SHARED);
+        let h_res = load_img(hinst, 1usize as *const u16, IMAGE_ICON, cx, cy, LR_SHARED);
         if !h_res.is_null() {
             return h_res;
         }
@@ -1992,7 +3956,7 @@ fn load_embedded_hicon(cx: i32, cy: i32) -> *mut c_void {
                 .encode_wide()
                 .chain(std::iter::once(0))
                 .collect();
-            let h_file = (api.load_image_w)(
+            let h_file = load_img(
                 std::ptr::null_mut(),
                 path_w.as_ptr(),
                 IMAGE_ICON,
@@ -2020,11 +3984,13 @@ fn apply_embedded_window_icons_and_aumid(hwnd: isize) {
         }
         let h_big = load_embedded_hicon(256, 256);
         let h_small = load_embedded_hicon(32, 32);
-        if !h_big.is_null() {
-            let _ = (api.send_message_w)(hwnd, WM_SETICON, ICON_BIG, h_big as isize);
-        }
-        if !h_small.is_null() {
-            let _ = (api.send_message_w)(hwnd, WM_SETICON, ICON_SMALL, h_small as isize);
+        if let Some(send_fn) = api.send_message_w {
+            if !h_big.is_null() {
+                let _ = send_fn(hwnd, WM_SETICON, ICON_BIG, h_big as isize);
+            }
+            if !h_small.is_null() {
+                let _ = send_fn(hwnd, WM_SETICON, ICON_SMALL, h_small as isize);
+            }
         }
     }
 }
@@ -2048,16 +4014,20 @@ fn center_window_normal(hwnd: isize, logical_w: f32, logical_h: f32) {
     let wa = query_work_area(hwnd);
     let (x, y, phys_w, phys_h) = compute_centered_window_rect(logical_w, logical_h, scale, wa);
     unsafe {
-        let _ = (api.show_window)(hwnd, SW_SHOWNORMAL);
-        let _ = (api.set_window_pos)(
-            hwnd,
-            0,
-            x,
-            y,
-            phys_w as i32,
-            phys_h as i32,
-            SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
-        );
+        if let Some(show_fn) = api.show_window {
+            let _ = show_fn(hwnd, SW_SHOWNORMAL);
+        }
+        if let Some(pos_fn) = api.set_window_pos {
+            let _ = pos_fn(
+                hwnd,
+                0,
+                x,
+                y,
+                phys_w as i32,
+                phys_h as i32,
+                SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+            );
+        }
     }
 }
 
@@ -2071,8 +4041,10 @@ fn compute_resize_preserve_origin_rect(
     let wa = query_work_area(hwnd);
     let mut cur = WinRect::default();
     if hwnd != 0 {
-        unsafe {
-            let _ = (api.get_window_rect)(hwnd, &mut cur);
+        if let Some(get_rect) = api.get_window_rect {
+            unsafe {
+                let _ = get_rect(hwnd, &mut cur);
+            }
         }
     }
     let phys_w = (logical_w * scale).round().min((wa.width() - 16) as f32).max(320.0) as i32;
@@ -2098,17 +4070,18 @@ fn resize_window_preserve_origin(hwnd: isize, logical_w: f32, logical_h: f32) {
     if atomic_resize_host_window(hwnd, x, y, phys_w, phys_h) {
         return;
     }
-    let api = win32();
-    unsafe {
-        let _ = (api.set_window_pos)(
-            hwnd,
-            0,
-            x,
-            y,
-            phys_w as i32,
-            phys_h as i32,
-            SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
-        );
+    if let Some(pos_fn) = win32().set_window_pos {
+        unsafe {
+            let _ = pos_fn(
+                hwnd,
+                0,
+                x,
+                y,
+                phys_w as i32,
+                phys_h as i32,
+                SWP_NOZORDER | SWP_FRAMECHANGED | SWP_SHOWWINDOW,
+            );
+        }
     }
 }
 
@@ -2620,6 +4593,8 @@ fn escape_json(s: &str) -> String {
 struct LaunchpadDeviceSummary {
     cards: Vec<DeviceCardItem>,
     selected_udid: String,
+    selected_ip: Option<String>,
+    known_ips: Vec<String>,
     model_name: String,
     hero_title: String,
     hero_subtitle: String,
@@ -2638,6 +4613,7 @@ fn parse_launchpad_from_status(val: &serde_json::Value, lang_en: bool) -> Launch
         .unwrap_or("")
         .to_string();
     let mut cards = Vec::new();
+    let mut known_ips: Vec<String> = Vec::new();
     let mut sel_model = String::new();
     let mut sel_name = String::new();
     let mut sel_detail = String::new();
@@ -2677,6 +4653,9 @@ fn parse_launchpad_from_status(val: &serde_json::Value, lang_en: bool) -> Launch
                 .or_else(|| d.get("wifiIp"))
                 .and_then(|v| v.as_str())
                 .unwrap_or("");
+            if !ip.is_empty() && !known_ips.iter().any(|s| s == ip) {
+                known_ips.push(ip.to_string());
+            }
             let usb = d.get("usb").and_then(|v| v.as_bool()).unwrap_or(false);
             let wifi_online = d
                 .get("wifiOnline")
@@ -2808,6 +4787,8 @@ fn parse_launchpad_from_status(val: &serde_json::Value, lang_en: bool) -> Launch
     LaunchpadDeviceSummary {
         cards,
         selected_udid: eff_sel,
+        selected_ip: if sel_ip.is_empty() { None } else { Some(sel_ip) },
+        known_ips,
         model_name,
         hero_title,
         hero_subtitle,
@@ -2818,14 +4799,6 @@ fn parse_launchpad_from_status(val: &serde_json::Value, lang_en: bool) -> Launch
         ready: sel_ready,
         wifi_text,
     }
-}
-
-fn parse_device_cards_from_status(
-    val: &serde_json::Value,
-    lang_en: bool,
-) -> (Vec<DeviceCardItem>, String) {
-    let sum = parse_launchpad_from_status(val, lang_en);
-    (sum.cards, sum.selected_udid)
 }
 
 fn build_diag_rows_from_json(val: &serde_json::Value, lang_en: bool) -> Vec<DiagRow> {
@@ -3638,6 +5611,71 @@ pub fn compute_audio_ui_presentation(
     }
 }
 
+/// Extended presentation selector preferring Zero-Bluetooth Native CoreDevice WASAPI when active
+/// while preserving `compute_audio_ui_presentation` and strict AirPlay isolation.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_audio_ui_presentation_with_coredevice(
+    audio_pc_pref: bool,
+    audio_muted: bool,
+    streaming_running: bool,
+    airplay_active: bool,
+    ap_audio_active: bool,
+    ap_target_ms: u32,
+    ap_vol: u32,
+    cd_active: bool,
+    cd_target_ms: u32,
+    cd_vol: u32,
+    pc_bridge_active: bool,
+    pc_bridge_connecting: bool,
+    pc_bridge_state_kind: &str,
+    pc_bridge_device: &str,
+    lang_en: bool,
+) -> AudioUiPresentation {
+    if !audio_pc_pref || audio_muted || airplay_active {
+        return compute_audio_ui_presentation(
+            audio_pc_pref,
+            audio_muted,
+            streaming_running,
+            airplay_active,
+            ap_audio_active,
+            ap_target_ms,
+            ap_vol,
+            pc_bridge_active,
+            pc_bridge_connecting,
+            pc_bridge_state_kind,
+            pc_bridge_device,
+            lang_en,
+        );
+    }
+    if cd_active {
+        return AudioUiPresentation {
+            live_active: true,
+            live_state: "active",
+            bt_active: false,
+            telemetry_text: format!("WASAPI 48kHz · {cd_vol}%"),
+            banner_text: if lang_en {
+                format!("PC Audio Active (Native CoreDevice WASAPI 48 kHz · {cd_target_ms}ms)")
+            } else {
+                format!("Audio PC Aktif (Native CoreDevice WASAPI 48 kHz · {cd_target_ms}ms)")
+            },
+        };
+    }
+    compute_audio_ui_presentation(
+        audio_pc_pref,
+        audio_muted,
+        streaming_running,
+        airplay_active,
+        ap_audio_active,
+        ap_target_ms,
+        ap_vol,
+        pc_bridge_active,
+        pc_bridge_connecting,
+        pc_bridge_state_kind,
+        pc_bridge_device,
+        lang_en,
+    )
+}
+
 /// Pure gate deciding whether `ui_sync_timer` should trigger 1x auto-start PC audio bridge
 /// for a newly live CoreDevice HEVC session.
 #[allow(clippy::too_many_arguments)]
@@ -3736,6 +5774,10 @@ pub fn run_native_ui(
         init_kb_en,
         init_cps,
         init_ppc,
+        init_clip_sync,
+        init_ls_rx_en,
+        init_ls_qs,
+        init_ls_rx_dir,
     ) = {
         let st = state.lock().unwrap();
         (
@@ -3776,8 +5818,15 @@ pub fn run_native_ui(
             true,
             st.cross_platform_shortcuts,
             st.paste_pc_clipboard,
+            st.clipboard_sync_enabled,
+            st.localsend_receiver_enabled,
+            st.localsend_quick_save,
+            st.localsend_receive_dir.clone(),
         )
     };
+
+    let eff_ls_rx_dir = resolve_effective_localsend_receive_dir(&init_ls_rx_dir);
+    let eff_ls_rx_dir_str = eff_ls_rx_dir.to_string_lossy().to_string();
 
     let lan_ip = detect_local_lan_ipv4();
     let bridge_url = format!("http://{}:{}/c?u=", lan_ip, server.port);
@@ -3799,14 +5848,27 @@ pub fn run_native_ui(
     ui.set_crop_left(init_crops.2);
     ui.set_crop_right(init_crops.3);
     let _ = init_bt_a2dp;
-    let _ = &init_audio_route;
-    let init_audio_pres = compute_audio_ui_presentation(
+    let init_prefer_pc = !init_audio_route.eq_ignore_ascii_case("device");
+    mirror::set_coredevice_pc_audio_preferred(init_prefer_pc);
+    iphone_link_audio::set_global_coredevice_audio_config(
+        Some(init_vol.clamp(0, 100) as u32),
+        Some(init_buf.as_str()),
+        Some(init_ls),
+        None,
+    );
+    iphone_link_audio::set_global_coredevice_audio_muted(
+        init_muted || init_audio_route.eq_ignore_ascii_case("device") || init_audio_route.eq_ignore_ascii_case("bluetooth"),
+    );
+    let init_audio_pres = compute_audio_ui_presentation_with_coredevice(
         init_audio_pc,
         init_muted,
         false,
         false,
         false,
         0,
+        init_vol as u32,
+        false,
+        60,
         init_vol as u32,
         false,
         false,
@@ -3829,6 +5891,18 @@ pub fn run_native_ui(
     ui.set_keyboard_enabled(init_kb_en);
     ui.set_cross_platform_shortcuts(init_cps);
     ui.set_paste_pc_clipboard(init_ppc);
+    pasteboard::set_clipboard_sync_enabled(init_clip_sync);
+    ui.set_clipboard_sync_enabled(init_clip_sync);
+    {
+        let (st_k, st_txt) = format_clipboard_sync_status_text(
+            pasteboard::current_capability(),
+            init_clip_sync,
+            init_en,
+            None,
+        );
+        ui.set_clipboard_sync_state(SharedString::from(st_k));
+        ui.set_clipboard_sync_status(SharedString::from(st_txt));
+    }
     ui.set_pc_lan_ip(SharedString::from(lan_ip.as_str()));
     ui.set_shortcut_bridge_url(SharedString::from(bridge_url.as_str()));
     apply_hydrated_pin_to_ui(&ui, hydrated_pin.as_deref());
@@ -3837,6 +5911,18 @@ pub fn run_native_ui(
     ui.set_first_frame_ready(false);
     ui.set_auto_check_update(init_auto_chk);
     ui.set_update_channel(SharedString::from(init_upd_ch.as_str()));
+    ui.set_localsend_receiver_enabled(init_ls_rx_en);
+    ui.set_localsend_quick_save(init_ls_qs);
+    ui.set_localsend_receive_dir(SharedString::from(eff_ls_rx_dir_str.as_str()));
+    {
+        let (init_rx_key, init_rx_txt) =
+            format_localsend_receiver_status_text(&LocalSendReceiverStatus::Stopped, init_en);
+        ui.set_localsend_receiver_state(SharedString::from(init_rx_key));
+        ui.set_localsend_receiver_status(SharedString::from(init_rx_txt));
+    }
+    ui.set_localsend_portable_mode(
+        iphone_link_apple::app_paths::install_mode_label().eq_ignore_ascii_case("Portable"),
+    );
     let init_ready_pill = if init_en { "Ready" } else { "Siap" };
     ui.set_status_pill(SharedString::from(init_ready_pill));
     ui.set_status_pill_compact(SharedString::from(init_ready_pill));
@@ -3847,6 +5933,8 @@ pub fn run_native_ui(
         }
     }
 
+    let ls_active_hint_ips: Arc<Mutex<Vec<Ipv4Addr>>> = Arc::new(Mutex::new(Vec::new()));
+
     if let Ok(init_status_json) = serde_json::from_str(&inprocess_api(
         &state,
         &web_dir,
@@ -3855,6 +5943,7 @@ pub fn run_native_ui(
         "",
     )) {
         let sum = parse_launchpad_from_status(&init_status_json, init_en);
+        sync_ls_hint_ips_from_summary(&ls_active_hint_ips, &sum);
         ui.set_devices(ModelRc::new(VecModel::from(sum.cards)));
         ui.set_device_model_name(SharedString::from(sum.model_name));
         ui.set_device_title(SharedString::from(sum.hero_title));
@@ -3869,7 +5958,7 @@ pub fn run_native_ui(
             ui.set_transport_tab(SharedString::from("wifi"));
         }
         if !sum.selected_udid.is_empty() {
-            ui.set_selected_udid(SharedString::from(sum.selected_udid));
+            ui.set_selected_udid(SharedString::from(sum.selected_udid.as_str()));
         }
     }
     if let Ok(init_diag) = serde_json::from_str(&inprocess_api(
@@ -3943,6 +6032,7 @@ pub fn run_native_ui(
         is_fullscreen: AtomicBool::new(false),
         is_streaming_or_starting: AtomicBool::new(false),
         pin_editing: AtomicBool::new(false),
+        localsend_pin_editing: AtomicBool::new(false),
         keyboard_enabled: AtomicBool::new(init_kb_en),
         phase_running: AtomicBool::new(false),
         needs_bounds_sync: AtomicBool::new(false),
@@ -3951,6 +6041,73 @@ pub fn run_native_ui(
         input_router: input_router.clone(),
     });
     let active_rect_shared = Arc::new(Mutex::new(ActiveVideoPhysicalRect::default()));
+
+    // Native Rust LocalSend Drag-and-Drop channels, guards, & state (Tahap 300 / 301)
+    let (drop_tx, drop_rx) = mpsc::sync_channel::<Vec<PathBuf>>(16);
+    let (ls_ui_tx, ls_ui_rx) = mpsc::sync_channel::<LocalSendProgressEvent>(64);
+    let ls_overlay_visible = Arc::new(AtomicBool::new(false));
+    let ls_overlay_expanded = Arc::new(AtomicBool::new(false));
+    let ls_pin_editing = Arc::new(AtomicBool::new(false));
+    let ls_scan_in_flight = Arc::new(AtomicBool::new(false));
+    let ls_busy = Arc::new(AtomicBool::new(false));
+    let ls_cancel = Arc::new(AtomicBool::new(false));
+    let ls_dialog_open = Arc::new(AtomicBool::new(false));
+    let ls_abort_slot = ActiveRequestAbortSlot::new();
+    let ls_fingerprint = Arc::new(localsend::generate_sender_fingerprint());
+    let ls_pending_files: Rc<RefCell<Vec<LocalSendUploadFile>>> = Rc::new(RefCell::new(Vec::new()));
+    let ls_pending_peers: Rc<RefCell<Vec<LocalSendPeer>>> = Rc::new(RefCell::new(Vec::new()));
+    let ls_selected_target: Rc<RefCell<Option<LocalSendPeer>>> = Rc::new(RefCell::new(None));
+    let ls_pin_target: Rc<RefCell<Option<LocalSendPeer>>> = Rc::new(RefCell::new(None));
+    let ls_history: Rc<RefCell<VecDeque<LocalSendHistoryItem>>> =
+        Rc::new(RefCell::new(VecDeque::with_capacity(5)));
+    let ls_last_batch_label: Rc<RefCell<String>> = Rc::new(RefCell::new(String::new()));
+    let ls_auto_dismiss_at: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
+    let ls_receiver: Rc<RefCell<Option<LocalSendReceiverHandle>>> = Rc::new(RefCell::new(None));
+    let cb_echo_guard = Arc::new(ClipboardEchoGuard::new());
+    let (cb_ui_tx, cb_ui_rx) = mpsc::sync_channel::<(&'static str, String)>(16);
+    let cb_listener: Rc<RefCell<Option<ClipboardListenerHandle>>> = Rc::new(RefCell::new(None));
+    if !is_test_loopback_only_env() {
+        let eg_c = Arc::clone(&cb_echo_guard);
+        let ui_tx_c = cb_ui_tx.clone();
+        if let Ok(handle) = ClipboardListenerHandle::start(move |seq| {
+            if !pasteboard::is_clipboard_sync_enabled()
+                || pasteboard::current_capability() != PasteboardCapability::Supported
+            {
+                return;
+            }
+            match clipboard_bridge::read_win32_clipboard_payload_with_seq(0) {
+                Ok((payload, read_seq)) => {
+                    let effective_seq = if read_seq != 0 { read_seq } else { seq };
+                    let sha = payload.content_sha256();
+                    if eg_c.should_suppress_pc_event(sha, effective_seq, Instant::now()) {
+                        return;
+                    }
+                    iphone_link_apple::diag_log::record(
+                        "clipboard_sync",
+                        &clipboard_bridge::format_safe_clipboard_log_line("pc_to_ios_enqueue", &payload),
+                    );
+                    let pb = payload.into_pasteboard_payload();
+                    let _ = pasteboard::enqueue_auto_push(pb, sha);
+                }
+                Err(ClipboardReadError::OversizedText(_)) => {
+                    let _ = ui_tx_c.try_send(("error", "Clipboard text > 2 MB".to_string()));
+                }
+                Err(ClipboardReadError::OversizedImage(_)) => {
+                    let _ = ui_tx_c.try_send(("error", "Clipboard image > 20 MB".to_string()));
+                }
+                Err(_) => {}
+            }
+        }) {
+            *cb_listener.borrow_mut() = Some(handle);
+        }
+    }
+    let ls_offer_session: Rc<RefCell<Option<String>>> = Rc::new(RefCell::new(None));
+    let ls_rx_dir_state: Rc<RefCell<PathBuf>> = Rc::new(RefCell::new(eff_ls_rx_dir.clone()));
+    let ls_quick_save_state: Rc<Cell<bool>> = Rc::new(Cell::new(init_ls_qs));
+    let (ls_folder_tx, ls_folder_rx) = mpsc::sync_channel::<PathBuf>(4);
+    if !is_test_loopback_only_env() && init_ls_rx_en {
+        start_localsend_receiver_instance(eff_ls_rx_dir, init_ls_qs, &ls_ui_tx, &ls_receiver);
+    }
     let video_active_hook = Arc::new(AtomicBool::new(false));
     let pointer_captured_hook = Arc::new(AtomicBool::new(false));
     let hooks_rot_deg = Arc::new(std::sync::atomic::AtomicU16::new(0));
@@ -4185,16 +6342,20 @@ pub fn run_native_ui(
             let crop_c = live_manual_crop.clone();
             let cap_c = pointer_captured_hook.clone();
             let router_c = input_router.clone();
+            let ls_pin_p = ls_pin_editing.clone();
             Box::new(move |msg, cx, cy| {
                 let is_up = msg == 0x0202; // WM_LBUTTONUP
                 let was_captured = cap_c.load(Ordering::Relaxed);
-                if sub_c.pin_editing.load(Ordering::Relaxed) || !v_act.load(Ordering::Relaxed) {
+                let rect = rect_c.lock().map(|g| *g).unwrap_or_default();
+                if ls_pin_p.load(Ordering::Relaxed)
+                    || sub_c.pin_editing.load(Ordering::Relaxed)
+                    || !v_act.load(Ordering::Relaxed)
+                {
                     if was_captured && is_up {
                         cap_c.store(false, Ordering::SeqCst);
                     }
                     return false;
                 }
-                let rect = rect_c.lock().map(|g| *g).unwrap_or_default();
                 let rot = rot_c.load(Ordering::Relaxed);
                 let active_dims = dims_c.lock().map(|g| *g).unwrap_or((0, 0));
                 let crop = crop_c.lock().map(|g| *g).unwrap_or((0, 0, 0, 0));
@@ -4276,7 +6437,9 @@ pub fn run_native_ui(
                 ) else {
                     return false;
                 };
-                let ctrl = unsafe { ((win32().get_key_state)(VK_CONTROL) as u16 & 0x8000) != 0 }
+                let ctrl = win32()
+                    .get_key_state
+                    .is_some_and(|f| (unsafe { f(VK_CONTROL) } as u16 & 0x8000) != 0)
                     || sub_c.ctrl_down.load(Ordering::Relaxed);
                 router_c.handle_pointer_event(StagePointerEvent::Wheel {
                     hid_x,
@@ -4290,19 +6453,27 @@ pub fn run_native_ui(
         },
         on_key_event: {
             let sub_c = subclass_state.clone();
+            let ls_pin_k = ls_pin_editing.clone();
             let router_c = input_router.clone();
             let ui_k_w = ui.as_weak();
             Box::new(move |msg, wparam, lparam| {
-                if sub_c.pin_editing.load(Ordering::Relaxed) {
-                    // CRITICAL (Bug #5): forward ONLY to Slint TextInput, zero bytes to HID or shortcuts!
+                if sub_c.pin_editing.load(Ordering::Relaxed) || ls_pin_k.load(Ordering::Relaxed) {
+                    // CRITICAL (Bug #5 + Tahap 300): forward ONLY to Slint TextInput, zero bytes to HID or shortcuts!
                     return false;
                 }
                 let api = win32();
-                let ctrl = unsafe { ((api.get_key_state)(VK_CONTROL) as u16 & 0x8000) != 0 }
+                let get_ks = |k: i32| -> i16 {
+                    if let Some(f) = api.get_key_state {
+                        unsafe { f(k) }
+                    } else {
+                        0
+                    }
+                };
+                let ctrl = (get_ks(VK_CONTROL) as u16 & 0x8000) != 0
                     || sub_c.ctrl_down.load(Ordering::Relaxed);
                 let alt = ((lparam & (1 << 29)) != 0)
-                    || unsafe { ((api.get_key_state)(VK_MENU) as u16 & 0x8000) != 0 };
-                let shift = unsafe { ((api.get_key_state)(VK_SHIFT) as u16 & 0x8000) != 0 };
+                    || ((get_ks(VK_MENU) as u16 & 0x8000) != 0);
+                let shift = (get_ks(VK_SHIFT) as u16 & 0x8000) != 0;
                 match msg {
                     WM_KEYDOWN | WM_SYSKEYDOWN => {
                         let vk = (wparam & 0xFFFF) as u16;
@@ -4508,6 +6679,7 @@ pub fn run_native_ui(
     if let Ok(mut st) = state.lock() {
         st.window_hwnd = host_hwnd as usize;
     }
+    let _ = install_drop_files_subclass(host_hwnd, drop_tx.clone());
     apply_embedded_window_icons_and_aumid(host_hwnd);
     if let Some(ref p) = *pipeline.borrow() {
         let _ = sync_dcomp_video_layout(host_hwnd, &ui, p, &active_rect_shared, Some(false));
@@ -4526,8 +6698,10 @@ pub fn run_native_ui(
         ui.on_minimize_window(move || {
             let hwnd = hwnd_cell.get();
             if hwnd != 0 {
-                unsafe {
-                    let _ = (win32().show_window)(hwnd, SW_SHOWMINIMIZED);
+                if let Some(show_fn) = win32().show_window {
+                    unsafe {
+                        let _ = show_fn(hwnd, SW_SHOWMINIMIZED);
+                    }
                 }
             }
             record_ui_action("minimize_window", "", ui_weak.upgrade().as_ref());
@@ -4541,10 +6715,14 @@ pub fn run_native_ui(
         let stop_flag_c = stop_poller.clone();
         let streaming_rc = is_streaming_flag.clone();
         let v_act = video_active_hook.clone();
+        let ls_cancel_c = ls_cancel.clone();
+        let ls_abort_c = ls_abort_slot.clone();
         ui.on_close_window(move || {
             stop_flag_c.store(true, Ordering::SeqCst);
             streaming_rc.store(false, Ordering::SeqCst);
             v_act.store(false, Ordering::SeqCst);
+            ls_cancel_c.store(true, Ordering::SeqCst);
+            ls_abort_c.abort();
             record_ui_action("close_window", "", ui_weak.upgrade().as_ref());
             let hwnd = hwnd_cell.get();
             sync_active_dcomp_video_layer(None, 0.0, 0.0);
@@ -4552,8 +6730,10 @@ pub fn run_native_ui(
                 p.set_visible(false);
             }
             if hwnd != 0 {
-                unsafe {
-                    let _ = (win32().show_window)(hwnd, SW_HIDE);
+                if let Some(show_fn) = win32().show_window {
+                    unsafe {
+                        let _ = show_fn(hwnd, SW_HIDE);
+                    }
                 }
             }
             if let Some(mut p) = pipe_rc.borrow_mut().take() {
@@ -4562,9 +6742,385 @@ pub fn run_native_ui(
             *tray_rc.borrow_mut() = None;
             std::thread::spawn(|| {
                 let _ = mirror::global_stop_screen();
+                iphone_link_audio::stop_global_coredevice_audio_player();
                 iphone_link_audio::stop_global_pc_audio_bridge();
             });
             let _ = slint::quit_event_loop();
+        });
+    }
+
+    // Native Rust LocalSend Drag-and-Drop UI callbacks (Tahap 300)
+    {
+        let ui_weak = ui.as_weak();
+        let cancel_c = ls_cancel.clone();
+        let abort_c = ls_abort_slot.clone();
+        let rx_c = ls_receiver.clone();
+        let offer_c = ls_offer_session.clone();
+        ui.on_localsend_cancel(move || {
+            cancel_c.store(true, Ordering::SeqCst);
+            abort_c.abort();
+            if let Some(ref rx) = *rx_c.borrow() {
+                if let Some(sid) = offer_c.borrow_mut().take() {
+                    rx.respond_to_offer(&sid, false);
+                }
+                rx.cancel_active_receive();
+            } else {
+                *offer_c.borrow_mut() = None;
+            }
+            if let Some(u) = ui_weak.upgrade() {
+                let en = u.get_lang_en();
+                u.set_localsend_offer_title(SharedString::from(""));
+                u.set_localsend_offer_detail(SharedString::from(""));
+                u.set_localsend_detail(SharedString::from(if en {
+                    "Cancelling transfer..."
+                } else {
+                    "Membatalkan transfer..."
+                }));
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let vis_c = ls_overlay_visible.clone();
+        let exp_c = ls_overlay_expanded.clone();
+        let pin_c = ls_pin_editing.clone();
+        let sub_ls_c = subclass_state.clone();
+        let peers_c = ls_pending_peers.clone();
+        let pin_target_c = ls_pin_target.clone();
+        let offer_c = ls_offer_session.clone();
+        let dismiss_c = ls_auto_dismiss_at.clone();
+        ui.on_localsend_dismiss(move || {
+            dismiss_c.set(None);
+            vis_c.store(false, Ordering::SeqCst);
+            exp_c.store(false, Ordering::SeqCst);
+            pin_c.store(false, Ordering::SeqCst);
+            sub_ls_c.localsend_pin_editing.store(false, Ordering::SeqCst);
+            peers_c.borrow_mut().clear();
+            *pin_target_c.borrow_mut() = None;
+            *offer_c.borrow_mut() = None;
+            if let Some(u) = ui_weak.upgrade() {
+                u.set_localsend_visible(false);
+                u.set_localsend_kind(SharedString::from("idle"));
+                u.set_localsend_detail(SharedString::from(""));
+                u.set_localsend_offer_title(SharedString::from(""));
+                u.set_localsend_offer_detail(SharedString::from(""));
+                u.set_localsend_pin_input(SharedString::from(""));
+                u.set_localsend_pin_editing(false);
+                if !(u.get_drawer_open() && u.get_drawer_mode() == "localsend") {
+                    u.set_localsend_peers(ModelRc::new(VecModel::default()));
+                }
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let pin_c = ls_pin_editing.clone();
+        let sub_ls_c = subclass_state.clone();
+        ui.on_localsend_pin_focus_changed(move |editing| {
+            pin_c.store(editing, Ordering::SeqCst);
+            sub_ls_c.localsend_pin_editing.store(editing, Ordering::SeqCst);
+            if let Some(u) = ui_weak.upgrade() {
+                u.set_localsend_pin_editing(editing);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let pin_c = ls_pin_editing.clone();
+        let sub_ls_c = subclass_state.clone();
+        let pin_target_c = ls_pin_target.clone();
+        let files_c = ls_pending_files.clone();
+        let fp_c = ls_fingerprint.clone();
+        let busy_c = ls_busy.clone();
+        let cancel_c = ls_cancel.clone();
+        let abort_c = ls_abort_slot.clone();
+        let ui_tx_c = ls_ui_tx.clone();
+        ui.on_localsend_submit_pin(move |pin_ss| {
+            let pin_val = pin_ss.to_string();
+            pin_c.store(false, Ordering::SeqCst);
+            sub_ls_c.localsend_pin_editing.store(false, Ordering::SeqCst);
+            if let Some(u) = ui_weak.upgrade() {
+                u.set_localsend_pin_input(SharedString::from(""));
+                u.set_localsend_pin_editing(false);
+            }
+            let Some(peer) = pin_target_c.borrow().clone() else {
+                return;
+            };
+            let files = files_c.borrow().clone();
+            if files.is_empty() {
+                return;
+            }
+            let _ = spawn_localsend_worker(
+                LocalSendWorkerRequest::SendToPeer {
+                    peer,
+                    files,
+                    pin: Some(pin_val),
+                },
+                fp_c.clone(),
+                busy_c.clone(),
+                cancel_c.clone(),
+                abort_c.clone(),
+                ui_tx_c.clone(),
+                None,
+            );
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let exp_c = ls_overlay_expanded.clone();
+        let peers_c = ls_pending_peers.clone();
+        let target_c = ls_selected_target.clone();
+        let files_c = ls_pending_files.clone();
+        let fp_c = ls_fingerprint.clone();
+        let busy_c = ls_busy.clone();
+        let cancel_c = ls_cancel.clone();
+        let abort_c = ls_abort_slot.clone();
+        let ui_tx_c = ls_ui_tx.clone();
+        ui.on_localsend_select_peer(move |idx| {
+            if idx < 0 {
+                return;
+            }
+            let Some(peer) = peers_c.borrow().get(idx as usize).cloned() else {
+                return;
+            };
+            *target_c.borrow_mut() = Some(peer.clone());
+            let files = files_c.borrow().clone();
+            if files.is_empty() {
+                if let Some(u) = ui_weak.upgrade() {
+                    let en = u.get_lang_en();
+                    let items = build_localsend_peer_items(&peers_c.borrow(), Some(&peer));
+                    u.set_localsend_peers(ModelRc::new(VecModel::from(items)));
+                    u.set_localsend_target_alias(SharedString::from(peer.alias.as_str()));
+                    u.set_localsend_target_meta(SharedString::from(format_peer_meta_label(&peer, en)));
+                    u.set_localsend_target_online(true);
+                }
+                return;
+            }
+            exp_c.store(false, Ordering::SeqCst);
+            if let Some(u) = ui_weak.upgrade() {
+                let en = u.get_lang_en();
+                u.set_localsend_target_alias(SharedString::from(peer.alias.as_str()));
+                u.set_localsend_target_meta(SharedString::from(format_peer_meta_label(&peer, en)));
+                u.set_localsend_target_online(true);
+                if u.get_drawer_open() && u.get_drawer_mode() == "localsend" {
+                    let items = build_localsend_peer_items(&peers_c.borrow(), Some(&peer));
+                    u.set_localsend_peers(ModelRc::new(VecModel::from(items)));
+                } else {
+                    u.set_localsend_peers(ModelRc::new(VecModel::default()));
+                }
+            }
+            let _ = spawn_localsend_worker(
+                LocalSendWorkerRequest::SendToPeer {
+                    peer,
+                    files,
+                    pin: None,
+                },
+                fp_c.clone(),
+                busy_c.clone(),
+                cancel_c.clone(),
+                abort_c.clone(),
+                ui_tx_c.clone(),
+                None,
+            );
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let hint_c = ls_active_hint_ips.clone();
+        let target_c = ls_selected_target.clone();
+        let fp_c = ls_fingerprint.clone();
+        let busy_c = ls_busy.clone();
+        let scan_flight_c = ls_scan_in_flight.clone();
+        let cancel_c = ls_cancel.clone();
+        let abort_c = ls_abort_slot.clone();
+        let ui_tx_c = ls_ui_tx.clone();
+        let rx_c = ls_receiver.clone();
+        ui.on_localsend_rescan(move || {
+            if busy_c.load(Ordering::Acquire) || scan_flight_c.swap(true, Ordering::SeqCst) {
+                return;
+            }
+            let Some(u) = ui_weak.upgrade() else {
+                scan_flight_c.store(false, Ordering::SeqCst);
+                return;
+            };
+            let en = u.get_lang_en();
+            u.set_localsend_scanning(true);
+            let sel_udid = u.get_selected_udid().to_string();
+            let pref_model = u.get_device_model_name().to_string();
+            let hints = collect_effective_hint_ips(&target_c, &hint_c, rx_c.borrow().as_ref());
+            if !spawn_localsend_worker(
+                LocalSendWorkerRequest::ScanPeers {
+                    selected_udid: sel_udid,
+                    preferred_model: pref_model,
+                    active_hint_ips: hints,
+                    lang_en: en,
+                },
+                fp_c.clone(),
+                busy_c.clone(),
+                cancel_c.clone(),
+                abort_c.clone(),
+                ui_tx_c.clone(),
+                Some(scan_flight_c.clone()),
+            ) {
+                scan_flight_c.store(false, Ordering::SeqCst);
+                u.set_localsend_scanning(false);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let dialog_c = ls_dialog_open.clone();
+        let drop_tx_c = drop_tx.clone();
+        ui.on_localsend_browse_files(move || {
+            let lang_en = ui_weak.upgrade().is_some_and(|u| u.get_lang_en());
+            spawn_native_localsend_file_picker(dialog_c.clone(), drop_tx_c.clone(), lang_en);
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let rx_c = ls_receiver.clone();
+        let offer_c = ls_offer_session.clone();
+        ui.on_localsend_accept_offer(move || {
+            let Some(sid) = offer_c.borrow_mut().take() else {
+                return;
+            };
+            if let Some(ref rx) = *rx_c.borrow() {
+                rx.respond_to_offer(&sid, true);
+            }
+            if let Some(u) = ui_weak.upgrade() {
+                let en = u.get_lang_en();
+                u.set_localsend_kind(SharedString::from("receiving"));
+                u.set_localsend_offer_title(SharedString::from(""));
+                u.set_localsend_offer_detail(SharedString::from(""));
+                u.set_localsend_detail(SharedString::from(if en {
+                    "Receiving files from iPhone..."
+                } else {
+                    "Memulai penerimaan file dari iPhone..."
+                }));
+                u.set_localsend_progress(0.0);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let rx_c = ls_receiver.clone();
+        let offer_c = ls_offer_session.clone();
+        ui.on_localsend_reject_offer(move || {
+            if let Some(sid) = offer_c.borrow_mut().take() {
+                if let Some(ref rx) = *rx_c.borrow() {
+                    rx.respond_to_offer(&sid, false);
+                }
+            }
+            if let Some(u) = ui_weak.upgrade() {
+                u.set_localsend_visible(false);
+                u.set_localsend_kind(SharedString::from("idle"));
+                u.set_localsend_offer_title(SharedString::from(""));
+                u.set_localsend_offer_detail(SharedString::from(""));
+                u.set_localsend_detail(SharedString::from(""));
+                u.set_localsend_progress(0.0);
+            }
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let st_c = state.clone();
+        let wd_c = web_dir.clone();
+        let rx_c = ls_receiver.clone();
+        let offer_c = ls_offer_session.clone();
+        let rx_dir_c = ls_rx_dir_state.clone();
+        let qs_c = ls_quick_save_state.clone();
+        let ui_tx_c = ls_ui_tx.clone();
+        ui.on_localsend_set_receiver_enabled(move |enabled| {
+            *offer_c.borrow_mut() = None;
+            if let Some(u) = ui_weak.upgrade() {
+                let en = u.get_lang_en();
+                u.set_localsend_receiver_enabled(enabled);
+                u.set_localsend_offer_title(SharedString::from(""));
+                u.set_localsend_offer_detail(SharedString::from(""));
+                if enabled {
+                    if !is_test_loopback_only_env() {
+                        start_localsend_receiver_instance(
+                            rx_dir_c.borrow().clone(),
+                            qs_c.get(),
+                            &ui_tx_c,
+                            &rx_c,
+                        );
+                    }
+                } else {
+                    if let Some(mut rx) = rx_c.borrow_mut().take() {
+                        rx.stop();
+                    }
+                    let (st_key, st_txt) =
+                        format_localsend_receiver_status_text(&LocalSendReceiverStatus::Stopped, en);
+                    u.set_localsend_receiver_state(SharedString::from(st_key));
+                    u.set_localsend_receiver_status(SharedString::from(st_txt));
+                }
+            }
+            persist_localsend_setting_async(
+                &st_c,
+                &wd_c,
+                "localsendReceiverEnabled",
+                serde_json::Value::Bool(enabled),
+            );
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let st_c = state.clone();
+        let wd_c = web_dir.clone();
+        let rx_c = ls_receiver.clone();
+        let rx_dir_c = ls_rx_dir_state.clone();
+        let qs_c = ls_quick_save_state.clone();
+        ui.on_localsend_set_quick_save(move |quick_save| {
+            qs_c.set(quick_save);
+            if let Some(u) = ui_weak.upgrade() {
+                u.set_localsend_quick_save(quick_save);
+            }
+            if let Some(ref rx) = *rx_c.borrow() {
+                rx.update_config(rx_dir_c.borrow().clone(), quick_save);
+            }
+            persist_localsend_setting_async(
+                &st_c,
+                &wd_c,
+                "localsendQuickSave",
+                serde_json::Value::Bool(quick_save),
+            );
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let dialog_c = ls_dialog_open.clone();
+        let folder_tx_c = ls_folder_tx.clone();
+        let rx_dir_c = ls_rx_dir_state.clone();
+        ui.on_localsend_pick_receive_dir(move || {
+            let lang_en = ui_weak.upgrade().is_some_and(|u| u.get_lang_en());
+            let initial_dir = rx_dir_c.borrow().clone();
+            spawn_localsend_folder_picker(
+                dialog_c.clone(),
+                folder_tx_c.clone(),
+                initial_dir,
+                lang_en,
+            );
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let rx_dir_c = ls_rx_dir_state.clone();
+        ui.on_localsend_open_receive_dir(move || {
+            let dir = rx_dir_c.borrow().clone();
+            if let Err(err) = open_localsend_receive_folder(&dir) {
+                if let Some(u) = ui_weak.upgrade() {
+                    let en = u.get_lang_en();
+                    u.set_localsend_visible(true);
+                    u.set_localsend_kind(SharedString::from("error"));
+                    u.set_localsend_title(SharedString::from(if en {
+                        "Cannot Open Receive Folder"
+                    } else {
+                        "Gagal Membuka Folder Penerima"
+                    }));
+                    u.set_localsend_detail(SharedString::from(err));
+                }
+            }
         });
     }
 
@@ -4596,8 +7152,10 @@ pub fn run_native_ui(
                 let api = win32();
                 let (tx, ty, tw, th) = if next_fs {
                     let mut cur = WinRect::default();
-                    unsafe {
-                        let _ = (api.get_window_rect)(hwnd, &mut cur);
+                    if let Some(get_rect) = api.get_window_rect {
+                        unsafe {
+                            let _ = get_rect(hwnd, &mut cur);
+                        }
                     }
                     *saved_rc.borrow_mut() = Some(cur);
                     let wa = query_work_area(hwnd);
@@ -4618,16 +7176,18 @@ pub fn run_native_ui(
                 apply_dcomp_win11_thin_acrylic(hwnd, u.get_dark_mode(), next_fs);
                 let _ = atomic_resize_host_window(hwnd, tx, ty, tw.max(320) as u32, th.max(400) as u32);
                 apply_dcomp_win11_thin_acrylic(hwnd, u.get_dark_mode(), next_fs);
-                unsafe {
-                    let _ = (api.set_window_pos)(
-                        hwnd,
-                        0,
-                        0,
-                        0,
-                        0,
-                        0,
-                        SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
-                    );
+                if let Some(pos_fn) = api.set_window_pos {
+                    unsafe {
+                        let _ = pos_fn(
+                            hwnd,
+                            0,
+                            0,
+                            0,
+                            0,
+                            0,
+                            SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                        );
+                    }
                 }
             }
             if let Some(ref p) = *pipe_rc.borrow() {
@@ -4696,17 +7256,59 @@ pub fn run_native_ui(
     // Drawer toggle (Windowed: atomic 1x resize + 180/150ms 60Hz slide; Fullscreen: 200ms 60Hz video offset glide)
     {
         let ui_weak = ui.as_weak();
+        ui.on_toggle_drawer(move || {
+            let Some(u) = ui_weak.upgrade() else { return };
+            let cur_mode = u.get_drawer_mode();
+            let req = if u.get_drawer_open() {
+                cur_mode.as_str()
+            } else {
+                "settings"
+            };
+            u.invoke_toggle_drawer_mode(SharedString::from(req));
+        });
+    }
+    let apply_drawer_transition: Rc<dyn Fn(bool, &'static str, bool)> = {
+        let ui_weak = ui.as_weak();
         let pipe_rc = pipeline.clone();
         let hwnd_cell = parent_hwnd_cell.clone();
         let rect_sh = active_rect_shared.clone();
         let dims_sh = live_video_dims.clone();
         let d_anim_t = drawer_anim_timer.clone();
         let d_anim_s = drawer_anim_state.clone();
-        ui.on_toggle_drawer(move || {
+        let vis_c = ls_overlay_visible.clone();
+        let busy_c = ls_busy.clone();
+        let scan_flight_c = ls_scan_in_flight.clone();
+        Rc::new(move |next_open, next_mode, allow_auto_rescan| {
             let Some(u) = ui_weak.upgrade() else { return };
+            let cur_open = u.get_drawer_open();
+            u.set_drawer_mode(SharedString::from(next_mode));
+            vis_c.store(
+                should_show_floating_localsend_pill(
+                    u.get_localsend_visible(),
+                    next_open,
+                    next_mode,
+                ),
+                Ordering::SeqCst,
+            );
+            let want_rescan = allow_auto_rescan
+                && next_open
+                && next_mode == "localsend"
+                && !busy_c.load(Ordering::Acquire)
+                && !scan_flight_c.load(Ordering::Acquire)
+                && !u.get_localsend_scanning()
+                && !u.get_localsend_target_online();
+
+            if next_open == cur_open {
+                flush_active_dcomp_ui_frame();
+                u.window().request_redraw();
+                if want_rescan {
+                    u.invoke_localsend_rescan();
+                }
+                return;
+            }
+
             let hwnd = hwnd_cell.get();
             d_anim_t.stop();
-            let next_open = !u.get_drawer_open();
 
             if u.get_is_fullscreen() {
                 let from_w = u.get_drawer_animated_w().clamp(0.0, NATIVE_DRAWER_WIDTH);
@@ -4760,6 +7362,7 @@ pub fn run_native_ui(
             let dims_2 = dims_sh.clone();
             let anim_t2 = d_anim_t.clone();
             let anim_s2 = d_anim_s.clone();
+            let vis_2 = vis_c.clone();
             d_anim_t.start(TimerMode::Repeated, Duration::from_millis(16), move || {
                 let Some(u2) = ui_w2.upgrade() else {
                     anim_t2.stop();
@@ -4790,6 +7393,14 @@ pub fn run_native_ui(
                                 u2.set_drawer_open(false);
                                 u2.set_drawer_animated_w(0.0);
                                 u2.set_drawer_slide_progress(0.0);
+                                vis_2.store(
+                                    should_show_floating_localsend_pill(
+                                        u2.get_localsend_visible(),
+                                        false,
+                                        u2.get_drawer_mode().as_str(),
+                                    ),
+                                    Ordering::SeqCst,
+                                );
                                 if hwnd_now != 0 {
                                     let (tx, ty, tw, th) =
                                         compute_resize_preserve_origin_rect(hwnd_now, target_lw, target_lh);
@@ -4873,6 +7484,14 @@ pub fn run_native_ui(
                             *anim_s2.borrow_mut() = None;
                             u2.set_drawer_animated_w(to_w);
                             u2.set_drawer_slide_progress(if to_w > 1.0 { 1.0 } else { 0.0 });
+                            vis_2.store(
+                                should_show_floating_localsend_pill(
+                                    u2.get_localsend_visible(),
+                                    to_w > 1.0,
+                                    u2.get_drawer_mode().as_str(),
+                                ),
+                                Ordering::SeqCst,
+                            );
                             if let Some(ref p) = *pipe_2.borrow() {
                                 let _ = sync_dcomp_video_layout_with_dims(
                                     hwnd_now, &u2, p, &rect_2, &dims_2, None,
@@ -4884,7 +7503,26 @@ pub fn run_native_ui(
                     }
                 }
             });
-            record_ui_action("toggle_drawer", &format!("drawerOpen={next_open}"), Some(&u));
+            if want_rescan {
+                u.invoke_localsend_rescan();
+            }
+        })
+    };
+    {
+        let ui_weak = ui.as_weak();
+        let drawer_fn = apply_drawer_transition.clone();
+        ui.on_toggle_drawer_mode(move |mode_ss| {
+            let Some(u) = ui_weak.upgrade() else { return };
+            let cur_open = u.get_drawer_open();
+            let cur_mode = u.get_drawer_mode();
+            let (next_open, next_mode) =
+                resolve_next_drawer_state(cur_open, cur_mode.as_str(), mode_ss.as_str());
+            drawer_fn(next_open, next_mode, true);
+            record_ui_action(
+                "toggle_drawer",
+                &format!("drawerOpen={next_open},mode={next_mode}"),
+                Some(&u),
+            );
         });
     }
 
@@ -4940,6 +7578,7 @@ pub fn run_native_ui(
         let ui_weak = ui.as_weak();
         let st_c = state.clone();
         let wd_c = web_dir.clone();
+        let ls_hints_lang = ls_active_hint_ips.clone();
         ui.on_set_lang_en(move |en| {
             if let Some(u) = ui_weak.upgrade() {
                 u.set_lang_en(en);
@@ -4958,6 +7597,7 @@ pub fn run_native_ui(
                     "",
                 )) {
                     let sum = parse_launchpad_from_status(&sv, en);
+                    sync_ls_hint_ips_from_summary(&ls_hints_lang, &sum);
                     if u.get_phase() == "idle" {
                         pill = sum.status_pill_short.clone();
                     }
@@ -4974,10 +7614,11 @@ pub fn run_native_ui(
                 ));
                 u.set_status_pill(SharedString::from(pill));
                 let ap_audio = airplay::get_airplay_audio_snapshot();
+                let cd_audio = iphone_link_audio::global_coredevice_audio_stats();
                 let airplay_live = mirror::is_airplay_active();
                 let (pc_br_on, pc_br_conn, _) = iphone_link_audio::global_pc_audio_bridge_full_status();
                 let (pc_br_dev, _) = iphone_link_audio::global_pc_audio_bridge_device_info();
-                let pres = compute_audio_ui_presentation(
+                let pres = compute_audio_ui_presentation_with_coredevice(
                     u.get_audio_pc_active(),
                     u.get_audio_muted(),
                     u.get_phase() == "running",
@@ -4985,6 +7626,9 @@ pub fn run_native_ui(
                     ap_audio.active,
                     ap_audio.target_ms,
                     ap_audio.volume,
+                    cd_audio.active,
+                    cd_audio.target_ms,
+                    cd_audio.volume,
                     pc_br_on,
                     pc_br_conn,
                     iphone_link_audio::global_pc_audio_bridge_state_kind(),
@@ -5023,6 +7667,7 @@ pub fn run_native_ui(
         let ui_weak = ui.as_weak();
         let st_c = state.clone();
         let wd_c = web_dir.clone();
+        let ls_hints_sel = ls_active_hint_ips.clone();
         ui.on_select_device(move |udid_ss| {
             let udid = udid_ss.to_string();
             if let Some(u) = ui_weak.upgrade() {
@@ -5032,17 +7677,19 @@ pub fn run_native_ui(
             let st_t = st_c.clone();
             let wd_t = wd_c.clone();
             let ui_w2 = ui_weak.clone();
+            let ls_hints_sel_t = ls_hints_sel.clone();
             std::thread::spawn(move || {
                 let resp = inprocess_api(&st_t, &wd_t, "POST", "/api/device/select", &body);
                 if let Ok(v) = serde_json::from_str(&resp) {
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(u) = ui_w2.upgrade() {
-                            let (cards, sel) = parse_device_cards_from_status(&v, u.get_lang_en());
-                            if !cards.is_empty() {
-                                u.set_devices(ModelRc::new(VecModel::from(cards)));
+                            let sum = parse_launchpad_from_status(&v, u.get_lang_en());
+                            sync_ls_hint_ips_from_summary(&ls_hints_sel_t, &sum);
+                            if !sum.cards.is_empty() {
+                                u.set_devices(ModelRc::new(VecModel::from(sum.cards)));
                             }
-                            if !sel.is_empty() {
-                                u.set_selected_udid(SharedString::from(sel));
+                            if !sum.selected_udid.is_empty() {
+                                u.set_selected_udid(SharedString::from(sum.selected_udid));
                             }
                         }
                     });
@@ -5054,12 +7701,14 @@ pub fn run_native_ui(
         let ui_weak = ui.as_weak();
         let st_c = state.clone();
         let wd_c = web_dir.clone();
+        let ls_hints_scan = ls_active_hint_ips.clone();
         ui.on_scan_devices(move || {
             let Some(u) = ui_weak.upgrade() else { return };
             u.set_scanning(true);
             let st_t = st_c.clone();
             let wd_t = wd_c.clone();
             let ui_w2 = ui_weak.clone();
+            let ls_hints_scan_t = ls_hints_scan.clone();
             std::thread::spawn(move || {
                 let resp = inprocess_api(&st_t, &wd_t, "GET", "/api/status/refresh?force=1", "");
                 let parsed = serde_json::from_str(&resp).ok();
@@ -5067,10 +7716,11 @@ pub fn run_native_ui(
                     if let Some(u) = ui_w2.upgrade() {
                         u.set_scanning(false);
                         if let Some(v) = parsed {
-                            let (cards, sel) = parse_device_cards_from_status(&v, u.get_lang_en());
-                            u.set_devices(ModelRc::new(VecModel::from(cards)));
-                            if !sel.is_empty() {
-                                u.set_selected_udid(SharedString::from(sel));
+                            let sum = parse_launchpad_from_status(&v, u.get_lang_en());
+                            sync_ls_hint_ips_from_summary(&ls_hints_scan_t, &sum);
+                            u.set_devices(ModelRc::new(VecModel::from(sum.cards)));
+                            if !sum.selected_udid.is_empty() {
+                                u.set_selected_udid(SharedString::from(sum.selected_udid));
                             }
                         }
                     }
@@ -5989,10 +8639,14 @@ pub fn run_native_ui(
             u.set_audio_muted(next_muted);
             let is_ap = mirror::is_airplay_active()
                 || sm_c.lock().map(|g| g.as_str() == "airplay").unwrap_or(false);
+            if !is_ap {
+                iphone_link_audio::set_global_coredevice_audio_muted(next_muted || !prefer_pc_now);
+            }
             let (pc_br_on, pc_br_conn, _) = iphone_link_audio::global_pc_audio_bridge_full_status();
             let (pc_br_dev, _) = iphone_link_audio::global_pc_audio_bridge_device_info();
             let ap_audio = airplay::get_airplay_audio_snapshot();
-            let pres = compute_audio_ui_presentation(
+            let cd_audio = iphone_link_audio::global_coredevice_audio_stats();
+            let pres = compute_audio_ui_presentation_with_coredevice(
                 prefer_pc_now,
                 next_muted,
                 phase_now == "running",
@@ -6000,6 +8654,9 @@ pub fn run_native_ui(
                 ap_audio.active,
                 ap_audio.target_ms,
                 ap_audio.volume,
+                cd_audio.active,
+                cd_audio.target_ms,
+                cd_audio.volume,
                 pc_br_on,
                 pc_br_conn,
                 iphone_link_audio::global_pc_audio_bridge_state_kind(),
@@ -6020,20 +8677,35 @@ pub fn run_native_ui(
                     let body = format!(r#"{{"muted":{next_muted}}}"#);
                     let _ = inprocess_api(&st_t, &wd_t, "POST", "/api/audio/airplay-config", &body);
                 } else {
+                    let is_bt_mode = st_t
+                        .lock()
+                        .map(|s| s.audio_routing.eq_ignore_ascii_case("bluetooth") || s.bluetooth_a2dp)
+                        .unwrap_or(false);
                     let body = format!(r#"{{"audioMuted":{next_muted}}}"#);
                     let _ = inprocess_api(&st_t, &wd_t, "POST", "/api/settings", &body);
                     if next_muted {
                         server_v4::AUDIO_MANUALLY_STOPPED_THIS_SESSION.store(true, Ordering::SeqCst);
-                        iphone_link_audio::stop_global_pc_audio_bridge();
+                        if let Some(usages) = iphone_link_audio::global_zero_double_audio_guard().on_mute_or_device_only() {
+                            let _ = iphone_link_apple::physical_stream::dispatch_zero_double_audio_usages(usages);
+                        }
+                        if iphone_link_audio::is_global_pc_audio_bridge_active()
+                            || iphone_link_audio::is_global_pc_audio_bridge_connecting()
+                        {
+                            iphone_link_audio::stop_global_pc_audio_bridge();
+                        }
                     } else {
                         server_v4::AUDIO_MANUALLY_STOPPED_THIS_SESSION.store(false, Ordering::SeqCst);
-                        if prefer_pc_now && phase_now == "running" && !loopback_only {
+                        if !is_bt_mode {
+                            if let Some(usages) = iphone_link_audio::global_zero_double_audio_guard().on_unmute_while_active() {
+                                let _ = iphone_link_apple::physical_stream::dispatch_zero_double_audio_usages(usages);
+                            }
+                        } else if prefer_pc_now && phase_now == "running" && !loopback_only {
                             let _ = inprocess_api(
                                 &st_t,
                                 &wd_t,
                                 "POST",
                                 "/api/audio",
-                                r#"{"audioOut":"pc","muted":false,"forceStream":true}"#,
+                                r#"{"audioOut":"bluetooth","muted":false,"forceStream":true}"#,
                             );
                         }
                     }
@@ -6050,6 +8722,7 @@ pub fn run_native_ui(
             if let Some(u) = ui_weak.upgrade() {
                 u.set_airplay_volume(v);
             }
+            iphone_link_audio::set_global_coredevice_audio_config(Some(v as u32), None, None, None);
             let body = format!(r#"{{"volume":{v}}}"#);
             let settings_body = format!(r#"{{"audioVolume":{v}}}"#);
             let st_t = st_c.clone();
@@ -6073,6 +8746,7 @@ pub fn run_native_ui(
             if let Some(u) = ui_weak.upgrade() {
                 u.set_airplay_buffer(SharedString::from(preset));
             }
+            iphone_link_audio::set_global_coredevice_audio_config(None, Some(preset), None, None);
             let body = format!(r#"{{"buffer":"{preset}"}}"#);
             let settings_body = format!(r#"{{"audioBufferPreset":"{preset}"}}"#);
             let st_t = st_c.clone();
@@ -6091,6 +8765,7 @@ pub fn run_native_ui(
             if let Some(u) = ui_weak.upgrade() {
                 u.set_airplay_lip_sync(ls);
             }
+            iphone_link_audio::set_global_coredevice_audio_config(None, None, Some(ls), None);
             let body = format!(r#"{{"lipSync":{ls}}}"#);
             let st_t = st_c.clone();
             let wd_t = wd_c.clone();
@@ -6111,6 +8786,12 @@ pub fn run_native_ui(
                 u.set_airplay_lip_sync_ms(clamped);
                 u.set_airplay_lip_sync(ls_on);
             }
+            iphone_link_audio::set_global_coredevice_audio_config(
+                None,
+                None,
+                Some(ls_on),
+                Some(clamped),
+            );
             let body = format!(r#"{{"lipSync":{ls_on},"lipSyncOffsetMs":{clamped}}}"#);
             let st_t = st_c.clone();
             let wd_t = wd_c.clone();
@@ -6136,8 +8817,10 @@ pub fn run_native_ui(
         ui.on_hide_to_tray(move || {
             let hwnd = hwnd_cell.get();
             if hwnd != 0 {
-                unsafe {
-                    let _ = (win32().show_window)(hwnd, 0); // SW_HIDE
+                if let Some(show_fn) = win32().show_window {
+                    unsafe {
+                        let _ = show_fn(hwnd, 0); // SW_HIDE
+                    }
                 }
             }
         });
@@ -6431,6 +9114,8 @@ pub fn run_native_ui(
             };
             let pc_active = route != "device";
             let bt_active = route == "bluetooth";
+            mirror::set_coredevice_pc_audio_preferred(pc_active);
+            iphone_link_audio::set_global_coredevice_audio_muted(route != "pc");
             if let Some(u) = ui_weak.upgrade() {
                 let en = u.get_lang_en();
                 u.set_audio_pc_active(pc_active);
@@ -6439,7 +9124,8 @@ pub fn run_native_ui(
                 }
                 let ap_live = mirror::is_airplay_active();
                 let ap_audio = airplay::get_airplay_audio_snapshot();
-                let pres = compute_audio_ui_presentation(
+                let cd_audio = iphone_link_audio::global_coredevice_audio_stats();
+                let pres = compute_audio_ui_presentation_with_coredevice(
                     pc_active,
                     if pc_active { false } else { u.get_audio_muted() },
                     u.get_phase() == "running",
@@ -6447,8 +9133,11 @@ pub fn run_native_ui(
                     ap_audio.active,
                     ap_audio.target_ms,
                     ap_audio.volume,
+                    cd_audio.active && route == "pc",
+                    cd_audio.target_ms,
+                    cd_audio.volume,
                     false,
-                    pc_active && !ap_live,
+                    bt_active && !ap_live,
                     "idle",
                     "",
                     en,
@@ -6473,6 +9162,18 @@ pub fn run_native_ui(
             let st_t = st_c.clone();
             let wd_t = wd_c.clone();
             std::thread::spawn(move || {
+                if route == "pc" {
+                    if let Some(usages) = iphone_link_audio::global_zero_double_audio_guard().on_unmute_while_active() {
+                        let _ = iphone_link_apple::physical_stream::dispatch_zero_double_audio_usages(usages);
+                    }
+                    if iphone_link_audio::is_global_pc_audio_bridge_active()
+                        || iphone_link_audio::is_global_pc_audio_bridge_connecting()
+                    {
+                        iphone_link_audio::stop_global_pc_audio_bridge();
+                    }
+                } else if let Some(usages) = iphone_link_audio::global_zero_double_audio_guard().on_mute_or_device_only() {
+                    let _ = iphone_link_apple::physical_stream::dispatch_zero_double_audio_usages(usages);
+                }
                 let _ = inprocess_api(&st_t, &wd_t, "POST", "/api/audio", &body);
                 let _ = inprocess_api(&st_t, &wd_t, "POST", "/api/settings", &settings_body);
             });
@@ -6578,6 +9279,36 @@ pub fn run_native_ui(
                 );
             }
             let body = format!(r#"{{"pastePcClipboard":{enabled}}}"#);
+            let st_t = st_c.clone();
+            let wd_t = wd_c.clone();
+            std::thread::spawn(move || {
+                let _ = inprocess_api(&st_t, &wd_t, "POST", "/api/settings", &body);
+            });
+        });
+    }
+    {
+        let ui_weak = ui.as_weak();
+        let st_c = state.clone();
+        let wd_c = web_dir.clone();
+        ui.on_set_clipboard_sync_enabled(move |enabled| {
+            pasteboard::set_clipboard_sync_enabled(enabled);
+            if let Some(u) = ui_weak.upgrade() {
+                u.set_clipboard_sync_enabled(enabled);
+                let (k, txt) = format_clipboard_sync_status_text(
+                    pasteboard::current_capability(),
+                    enabled,
+                    u.get_lang_en(),
+                    None,
+                );
+                u.set_clipboard_sync_state(SharedString::from(k));
+                u.set_clipboard_sync_status(SharedString::from(txt));
+                record_ui_action(
+                    "set_clipboard_sync_enabled",
+                    &format!("enabled={enabled}"),
+                    Some(&u),
+                );
+            }
+            let body = format!(r#"{{"clipboardSyncEnabled":{enabled}}}"#);
             let st_t = st_c.clone();
             let wd_t = wd_c.clone();
             std::thread::spawn(move || {
@@ -7186,10 +9917,12 @@ pub fn run_native_ui(
         let ui_weak = ui.as_weak();
         let st_c = state.clone();
         let wd_c = web_dir.clone();
+        let ls_hints_ws_outer = ls_active_hint_ips.clone();
         ui.on_scan_wifi(move || {
             let st_t = st_c.clone();
             let wd_t = wd_c.clone();
             let ui_w2 = ui_weak.clone();
+            let ls_hints_ws = ls_hints_ws_outer.clone();
             std::thread::spawn(move || {
                 let _ = inprocess_api(&st_t, &wd_t, "POST", "/api/wifi/scan", "{}");
                 let resp = inprocess_api(&st_t, &wd_t, "GET", "/api/status", "");
@@ -7197,6 +9930,7 @@ pub fn run_native_ui(
                     let _ = slint::invoke_from_event_loop(move || {
                         if let Some(u) = ui_w2.upgrade() {
                             let sum = parse_launchpad_from_status(&sv, u.get_lang_en());
+                            sync_ls_hint_ips_from_summary(&ls_hints_ws, &sum);
                             u.set_devices(ModelRc::new(VecModel::from(sum.cards)));
                             u.set_wifi_status_text(SharedString::from(sum.wifi_text));
                             u.set_device_model_name(SharedString::from(sum.model_name));
@@ -7217,6 +9951,7 @@ pub fn run_native_ui(
         let ui_weak = ui.as_weak();
         let st_c = state.clone();
         let wd_c = web_dir.clone();
+        let ls_hints_wp_outer = ls_active_hint_ips.clone();
         ui.on_pair_wifi(move || {
             let Some(u) = ui_weak.upgrade() else { return };
             let phase = u.get_phase().to_string();
@@ -7238,6 +9973,7 @@ pub fn run_native_ui(
             let st_t = st_c.clone();
             let wd_t = wd_c.clone();
             let ui_w2 = ui_weak.clone();
+            let ls_hints_wp = ls_hints_wp_outer.clone();
             std::thread::spawn(move || {
                 let body = if selected_udid.trim().is_empty() {
                     "{}".to_string()
@@ -7292,6 +10028,7 @@ pub fn run_native_ui(
                         u2.set_wifi_status_text(SharedString::from(display_msg));
                         if let Some(sv) = status_val {
                             let sum = parse_launchpad_from_status(&sv, en2);
+                            sync_ls_hint_ips_from_summary(&ls_hints_wp, &sum);
                             u2.set_devices(ModelRc::new(VecModel::from(sum.cards)));
                             u2.set_device_model_name(SharedString::from(sum.model_name));
                             u2.set_device_title(SharedString::from(sum.hero_title));
@@ -7546,9 +10283,9 @@ pub fn run_native_ui(
                             u.set_update_status_text(SharedString::from(st_txt));
                         } else {
                             u.set_update_status_text(SharedString::from(if en {
-                                "iPhone Link v5.0.2 is up to date."
+                                "iPhone Link v5.1.0 is up to date."
                             } else {
-                                "iPhone Link v5.0.2 sudah versi terbaru."
+                                "iPhone Link v5.1.0 sudah versi terbaru."
                             }));
                         }
                     }
@@ -7591,7 +10328,7 @@ pub fn run_native_ui(
                 return;
             }
             let Some(u) = ui_weak.upgrade() else { return };
-            if u.get_pin_editing() {
+            if u.get_pin_editing() || u.get_localsend_pin_editing() {
                 return;
             }
             let text = txt_ss.as_str();
@@ -7657,10 +10394,297 @@ pub fn run_native_ui(
         let last_err_refresh_rc: Rc<Cell<Option<Instant>>> = Rc::new(Cell::new(None));
         let prev_phase_err_rc = Rc::new(Cell::new(false));
         let logo_scale_sync = last_logo_scale_bits.clone();
+        let ls_drawer_sync = apply_drawer_transition.clone();
+        let ls_vis_sync = ls_overlay_visible.clone();
+        let ls_exp_sync = ls_overlay_expanded.clone();
+        let ls_pin_sync = ls_pin_editing.clone();
+        let ls_busy_sync = ls_busy.clone();
+        let ls_cancel_sync = ls_cancel.clone();
+        let ls_abort_sync = ls_abort_slot.clone();
+        let ls_fp_sync = ls_fingerprint.clone();
+        let ls_hints_sync = ls_active_hint_ips.clone();
+        let ls_files_sync = ls_pending_files.clone();
+        let ls_peers_sync = ls_pending_peers.clone();
+        let ls_target_sync = ls_selected_target.clone();
+        let ls_pin_target_sync = ls_pin_target.clone();
+        let ls_history_sync = ls_history.clone();
+        let ls_batch_sync = ls_last_batch_label.clone();
+        let ls_dismiss_sync = ls_auto_dismiss_at.clone();
+        let ls_offer_sync = ls_offer_session.clone();
+        let ls_rx_handle_sync = ls_receiver.clone();
+        let ls_rx_dir_sync = ls_rx_dir_state.clone();
+        let ls_qs_sync = ls_quick_save_state.clone();
+        let ls_ui_tx_sync = ls_ui_tx.clone();
+        let cb_echo_sync = Arc::clone(&cb_echo_guard);
+        let cb_ui_tx_sync = cb_ui_tx.clone();
         let loopback_only_sync = std::env::var("IPHONE_LINK_TEST_LOOPBACK_ONLY")
             .is_ok_and(|v| matches!(v.trim(), "1" | "true" | "TRUE" | "yes" | "YES"));
         ui_sync_timer.start(TimerMode::Repeated, Duration::from_millis(40), move || {
             let Some(u) = ui_weak.upgrade() else { return };
+            if let Some(dismiss_until) = ls_dismiss_sync.get() {
+                if u.get_localsend_visible()
+                    && u.get_localsend_kind() == "done"
+                    && Instant::now() >= dismiss_until
+                {
+                    u.invoke_localsend_dismiss();
+                }
+            }
+            while let Ok(chosen_dir) = ls_folder_rx.try_recv() {
+                let lang_en = u.get_lang_en();
+                match localsend::probe_dir_writable(&chosen_dir) {
+                    Ok(()) => {
+                        *ls_rx_dir_sync.borrow_mut() = chosen_dir.clone();
+                        let dir_str = chosen_dir.to_string_lossy().to_string();
+                        u.set_localsend_receive_dir(SharedString::from(dir_str.as_str()));
+                        if let Some(ref rx) = *ls_rx_handle_sync.borrow() {
+                            rx.update_config(chosen_dir, ls_qs_sync.get());
+                        }
+                        persist_localsend_setting_async(
+                            &st_c,
+                            &wd_c,
+                            "localsendReceiveDir",
+                            serde_json::Value::String(dir_str),
+                        );
+                    }
+                    Err(err_msg) => {
+                        u.set_localsend_visible(true);
+                        u.set_localsend_kind(SharedString::from("error"));
+                        u.set_localsend_title(SharedString::from(if lang_en {
+                            "Cannot Write to Selected Folder"
+                        } else {
+                            "Folder Tujuan Tidak Dapat Ditulis"
+                        }));
+                        u.set_localsend_detail(SharedString::from(err_msg));
+                    }
+                }
+            }
+            while let Ok(dropped_paths) = drop_rx.try_recv() {
+                let (next_open, next_mode, _needs_resize) =
+                    resolve_drawer_state_on_file_drop(u.get_drawer_open(), u.get_drawer_mode().as_str());
+                if !u.get_drawer_open() || u.get_drawer_mode().as_str() != next_mode {
+                    ls_drawer_sync(next_open, next_mode, false);
+                }
+                if ls_busy_sync.load(Ordering::Acquire) {
+                    u.set_localsend_detail(SharedString::from(if u.get_lang_en() {
+                        "Wait for the active transfer to finish first"
+                    } else {
+                        "Tunggu pengiriman aktif selesai terlebih dahulu"
+                    }));
+                    continue;
+                }
+                match localsend::collect_drop_files(&dropped_paths) {
+                    Ok(files) => {
+                        *ls_batch_sync.borrow_mut() =
+                            format_localsend_batch_summary(&files, u.get_lang_en());
+                        *ls_files_sync.borrow_mut() = files.clone();
+                        let sel_udid = u.get_selected_udid().to_string();
+                        let pref_model = u.get_device_model_name().to_string();
+                        let hints = collect_effective_hint_ips(
+                            &ls_target_sync,
+                            &ls_hints_sync,
+                            ls_rx_handle_sync.borrow().as_ref(),
+                        );
+                        let known_peer = ls_target_sync.borrow().clone();
+                        let lang_en = u.get_lang_en();
+                        let _ = spawn_localsend_worker(
+                            LocalSendWorkerRequest::AutoResolve {
+                                files,
+                                known_peer,
+                                selected_udid: sel_udid,
+                                preferred_model: pref_model,
+                                active_hint_ips: hints,
+                                lang_en,
+                            },
+                            ls_fp_sync.clone(),
+                            ls_busy_sync.clone(),
+                            ls_cancel_sync.clone(),
+                            ls_abort_sync.clone(),
+                            ls_ui_tx_sync.clone(),
+                            None,
+                        );
+                    }
+                    Err(err_msg) => {
+                        apply_localsend_event_to_ui(
+                            &u,
+                            LocalSendProgressEvent::Error { message: err_msg },
+                            &ls_vis_sync,
+                            &ls_exp_sync,
+                            &ls_pin_sync,
+                            &sub_st.localsend_pin_editing,
+                            &ls_peers_sync,
+                            &ls_target_sync,
+                            &ls_pin_target_sync,
+                            &ls_offer_sync,
+                            &ls_history_sync,
+                            &ls_batch_sync,
+                            &ls_dismiss_sync,
+                        );
+                    }
+                }
+            }
+            while let Ok((cb_k, cb_msg)) = cb_ui_rx.try_recv() {
+                let lang_en = u.get_lang_en();
+                if cb_k == "active" {
+                    if let Some((rk, rtxt)) = recover_clipboard_sync_banner_if_error(
+                        u.get_clipboard_sync_state().as_str(),
+                        pasteboard::current_capability(),
+                        u.get_clipboard_sync_enabled(),
+                        lang_en,
+                    ) {
+                        u.set_clipboard_sync_state(SharedString::from(rk));
+                        u.set_clipboard_sync_status(SharedString::from(rtxt));
+                    }
+                } else if cb_k == "error" {
+                    let (k, txt) = format_clipboard_sync_status_text(
+                        pasteboard::current_capability(),
+                        u.get_clipboard_sync_enabled(),
+                        lang_en,
+                        Some(&cb_msg),
+                    );
+                    u.set_clipboard_sync_state(SharedString::from(k));
+                    u.set_clipboard_sync_status(SharedString::from(txt));
+                } else {
+                    u.set_clipboard_sync_state(SharedString::from(cb_k));
+                    u.set_clipboard_sync_status(SharedString::from(cb_msg));
+                }
+            }
+            for pb_ev in pasteboard::poll_events() {
+                let lang_en = u.get_lang_en();
+                match pb_ev {
+                    PasteboardEvent::CapabilityChanged { capability, .. } => {
+                        let (k, txt) = format_clipboard_sync_status_text(
+                            capability,
+                            u.get_clipboard_sync_enabled(),
+                            lang_en,
+                            None,
+                        );
+                        u.set_clipboard_sync_state(SharedString::from(k));
+                        u.set_clipboard_sync_status(SharedString::from(txt));
+                    }
+                    PasteboardEvent::Active => {
+                        if let Some((k, txt)) = recover_clipboard_sync_banner_if_error(
+                            u.get_clipboard_sync_state().as_str(),
+                            pasteboard::current_capability(),
+                            u.get_clipboard_sync_enabled(),
+                            lang_en,
+                        ) {
+                            u.set_clipboard_sync_state(SharedString::from(k));
+                            u.set_clipboard_sync_status(SharedString::from(txt));
+                        }
+                    }
+                    PasteboardEvent::SyncError(err_msg) => {
+                        let safe_err = sanitize_pasteboard_error_for_ui(&err_msg, lang_en);
+                        let (k, txt) = format_clipboard_sync_status_text(
+                            pasteboard::current_capability(),
+                            u.get_clipboard_sync_enabled(),
+                            lang_en,
+                            Some(safe_err),
+                        );
+                        u.set_clipboard_sync_state(SharedString::from(k));
+                        u.set_clipboard_sync_status(SharedString::from(txt));
+                    }
+                    PasteboardEvent::RemoteUpdated {
+                        payload,
+                        change_count,
+                        sha256,
+                    } => {
+                        if let Some((rk, rtxt)) = recover_clipboard_sync_banner_if_error(
+                            u.get_clipboard_sync_state().as_str(),
+                            pasteboard::current_capability(),
+                            u.get_clipboard_sync_enabled(),
+                            lang_en,
+                        ) {
+                            u.set_clipboard_sync_state(SharedString::from(rk));
+                            u.set_clipboard_sync_status(SharedString::from(rtxt));
+                        }
+                        if !u.get_clipboard_sync_enabled()
+                            || !pasteboard::is_clipboard_sync_enabled()
+                        {
+                            continue;
+                        }
+                        if cb_echo_sync.should_suppress_ios_event(
+                            sha256,
+                            change_count,
+                            Instant::now(),
+                        ) {
+                            continue;
+                        }
+                        let eg_bg = Arc::clone(&cb_echo_sync);
+                        let cb_tx_bg = cb_ui_tx_sync.clone();
+                        let _ = std::thread::Builder::new()
+                            .name("clipboard-ios-to-pc".to_string())
+                            .spawn(move || {
+                                let write_res = match &payload {
+                                    PasteboardPayload::Text(t) => {
+                                        clipboard_bridge::write_text_to_win32_clipboard(0, t)
+                                    }
+                                    PasteboardPayload::Image { uti, bytes } => {
+                                        clipboard_bridge::write_image_to_win32_clipboard(
+                                            0,
+                                            bytes,
+                                            uti == pasteboard::UTI_PNG,
+                                        )
+                                    }
+                                };
+                                match write_res {
+                                    Ok(new_seq) => {
+                                        let _ = cb_tx_bg.try_send(("active", String::new()));
+                                        eg_bg.record_ios_to_pc_write(
+                                            sha256,
+                                            new_seq,
+                                            change_count,
+                                        );
+                                        crate::ocr_engine::set_active_clipboard_source(
+                                            crate::ocr_engine::ClipboardSource::Iphone,
+                                        );
+                                        iphone_link_apple::diag_log::record(
+                                            "clipboard_sync",
+                                            &format!(
+                                                "{} change_count={change_count}",
+                                                pasteboard::format_safe_payload_metadata(
+                                                    "ios_to_pc_ok",
+                                                    &payload
+                                                )
+                                            ),
+                                        );
+                                    }
+                                    Err(e) => {
+                                        iphone_link_apple::diag_log::record(
+                                            "clipboard_sync",
+                                            &format!(
+                                                "ios_to_pc_write_err category={}",
+                                                pasteboard::classify_pasteboard_error_category(&e)
+                                            ),
+                                        );
+                                        let _ = cb_tx_bg.try_send(("error", e));
+                                    }
+                                }
+                            });
+                    }
+                }
+            }
+            while let Ok(ev) = ls_ui_rx.try_recv() {
+                if matches!(&ev, LocalSendProgressEvent::IncomingOffer { .. })
+                    && (!u.get_drawer_open() || u.get_drawer_mode().as_str() != "localsend")
+                {
+                    ls_drawer_sync(true, "localsend", false);
+                }
+                apply_localsend_event_to_ui(
+                    &u,
+                    ev,
+                    &ls_vis_sync,
+                    &ls_exp_sync,
+                    &ls_pin_sync,
+                    &sub_st.localsend_pin_editing,
+                    &ls_peers_sync,
+                    &ls_target_sync,
+                    &ls_pin_target_sync,
+                    &ls_offer_sync,
+                    &ls_history_sync,
+                    &ls_batch_sync,
+                    &ls_dismiss_sync,
+                );
+            }
             let _ = refresh_crisp_brand_logos_for_scale(
                 &u,
                 u.window().scale_factor(),
@@ -7732,6 +10756,8 @@ pub fn run_native_ui(
                 record_ui_action("shortcut", &format!("{act:?}"), Some(&u));
                 match act {
                     GlobalShortcutAction::ToggleKeyboard => u.invoke_toggle_onscreen_keyboard(),
+                    GlobalShortcutAction::NavHome => u.invoke_nav_home(),
+                    GlobalShortcutAction::NavRecent => u.invoke_nav_recent(),
                     GlobalShortcutAction::CopyOcr => u.invoke_copy_ocr_text(),
                     GlobalShortcutAction::PastePcText => u.invoke_paste_to_iphone(),
                     GlobalShortcutAction::GrabLink => u.invoke_grab_link_action(),
@@ -7742,7 +10768,162 @@ pub fn run_native_ui(
                     GlobalShortcutAction::WakeUnlock => u.invoke_wake_unlock(),
                     GlobalShortcutAction::ToggleMute => u.invoke_toggle_audio_mute(),
                     GlobalShortcutAction::SwipeBack => u.invoke_nav_swipe_back(),
-                    GlobalShortcutAction::IosCmd(_) => {}
+                    GlobalShortcutAction::IosCmd(cmd_name) => {
+                        if !u.get_pin_editing()
+                            && !u.get_localsend_pin_editing()
+                            && u.get_phase() == "running"
+                            && u.get_keyboard_enabled()
+                            && !mirror::is_airplay_standalone_no_hid_active()
+                        {
+                            if cmd_name == "paste" {
+                                let paste_pc_en = u.get_paste_pc_clipboard();
+                                let sync_en = u.get_clipboard_sync_enabled()
+                                    && pasteboard::is_clipboard_sync_enabled();
+                                let lang_en = u.get_lang_en();
+                                let st_p = st_c.clone();
+                                let wd_p = wd_c.clone();
+                                let eg_p = Arc::clone(&cb_echo_sync);
+                                let cb_tx_p = cb_ui_tx_sync.clone();
+                                let _ = std::thread::Builder::new()
+                                    .name("clipboard-cmd-v".to_string())
+                                    .spawn(move || {
+                                        if paste_pc_en
+                                            && sync_en
+                                            && pasteboard::current_capability()
+                                                == PasteboardCapability::Supported
+                                        {
+                                            match clipboard_bridge::read_win32_clipboard_payload_with_seq(0)
+                                            {
+                                                Ok((cb_payload, seq)) => {
+                                                    let sha = cb_payload.content_sha256();
+                                                    let safe_meta = clipboard_bridge::format_safe_clipboard_log_line("cmd_v_push", &cb_payload);
+                                                    let pb_payload = cb_payload.into_pasteboard_payload();
+                                                    if let Ok(new_cc) = pasteboard::ensure_pushed_before_cmd_v(
+                                                        pb_payload,
+                                                        sha,
+                                                        2_500,
+                                                    ) {
+                                                        let _ = cb_tx_p.try_send(("active", String::new()));
+                                                        eg_p.record_pc_to_ios_push(sha, seq, new_cc);
+                                                        iphone_link_apple::diag_log::record("clipboard_sync", &safe_meta);
+                                                        if let Some(steps) = hid::generate_ios_shortcut_steps("paste-ios") {
+                                                            let _ = hid::dispatch_physical_key_steps(&steps);
+                                                        }
+                                                        return;
+                                                    }
+                                                }
+                                                Err(ClipboardReadError::OversizedText(_)) => {
+                                                    let _ = cb_tx_p.try_send((
+                                                        "error",
+                                                        if lang_en {
+                                                            "Clipboard text exceeds 2 MB cap".to_string()
+                                                        } else {
+                                                            "Teks clipboard melebihi batas 2 MB".to_string()
+                                                        },
+                                                    ));
+                                                    return;
+                                                }
+                                                Err(ClipboardReadError::OversizedImage(_)) => {
+                                                    let _ = cb_tx_p.try_send((
+                                                        "error",
+                                                        if lang_en {
+                                                            "Clipboard image exceeds 20 MB cap".to_string()
+                                                        } else {
+                                                            "Gambar clipboard melebihi batas 20 MB".to_string()
+                                                        },
+                                                    ));
+                                                    return;
+                                                }
+                                                Err(ClipboardReadError::Empty) => {
+                                                    if let Some(steps) = hid::generate_ios_shortcut_steps("paste-ios") {
+                                                        let _ = hid::dispatch_physical_key_steps(&steps);
+                                                    }
+                                                    return;
+                                                }
+                                                Err(_) => {}
+                                            }
+                                        }
+                                        let _ = inprocess_api(
+                                            &st_p,
+                                            &wd_p,
+                                            "POST",
+                                            "/api/keyboard/paste",
+                                            "{}",
+                                        );
+                                    });
+                            } else if cmd_name == "copy" {
+                                let sync_en = u.get_clipboard_sync_enabled()
+                                    && pasteboard::is_clipboard_sync_enabled();
+                                let eg_c = Arc::clone(&cb_echo_sync);
+                                let cb_tx_c = cb_ui_tx_sync.clone();
+                                let _ = std::thread::Builder::new()
+                                    .name("clipboard-cmd-c".to_string())
+                                    .spawn(move || {
+                                        if sync_en
+                                            && pasteboard::current_capability()
+                                                == PasteboardCapability::Supported
+                                        {
+                                            let baseline = pasteboard::snapshot_baseline_change_count();
+                                            if let Some(steps) = hid::generate_ios_shortcut_steps("copy") {
+                                                let _ = hid::dispatch_physical_key_steps(&steps);
+                                            }
+                                            crate::ocr_engine::set_active_clipboard_source(
+                                                crate::ocr_engine::ClipboardSource::Iphone,
+                                            );
+                                            if let Ok(Some(snap)) =
+                                                pasteboard::wait_for_ios_change_and_pull(baseline, 600)
+                                            {
+                                                let cc = snap.change_id.as_ref().map(|c| c.change_count).unwrap_or(0);
+                                                if let Some(payload) = snap.payload {
+                                                    let sha = payload.content_sha256();
+                                                    if !eg_c.should_suppress_ios_event(sha, cc, Instant::now()) {
+                                                        let wr = match &payload {
+                                                            PasteboardPayload::Text(t) => {
+                                                                clipboard_bridge::write_text_to_win32_clipboard(0, t)
+                                                            }
+                                                            PasteboardPayload::Image { uti, bytes } => {
+                                                                clipboard_bridge::write_image_to_win32_clipboard(
+                                                                    0,
+                                                                    bytes,
+                                                                    uti == pasteboard::UTI_PNG,
+                                                                )
+                                                            }
+                                                        };
+                                                        match wr {
+                                                            Ok(new_seq) => {
+                                                                let _ = cb_tx_c.try_send(("active", String::new()));
+                                                                eg_c.record_ios_to_pc_write(sha, new_seq, cc);
+                                                                iphone_link_apple::diag_log::record(
+                                                                    "clipboard_sync",
+                                                                    &pasteboard::format_safe_payload_metadata("cmd_c_pull", &payload),
+                                                                );
+                                                            }
+                                                            Err(e) => {
+                                                                iphone_link_apple::diag_log::record(
+                                                                    "clipboard_sync",
+                                                                    &format!(
+                                                                        "cmd_c_write_err category={}",
+                                                                        pasteboard::classify_pasteboard_error_category(&e)
+                                                                    ),
+                                                                );
+                                                                let _ = cb_tx_c.try_send(("error", e));
+                                                            }
+                                                        }
+                                                    }
+                                                }
+                                            }
+                                        } else {
+                                            if let Some(steps) = hid::generate_ios_shortcut_steps("copy") {
+                                                let _ = hid::dispatch_physical_key_steps(&steps);
+                                            }
+                                            crate::ocr_engine::set_active_clipboard_source(
+                                                crate::ocr_engine::ClipboardSource::Iphone,
+                                            );
+                                        }
+                                    });
+                            }
+                        }
+                    }
                 }
             }
 
@@ -7751,9 +10932,11 @@ pub fn run_native_ui(
                 match tev {
                     NativeTrayEvent::Restore => {
                         if hwnd != 0 {
-                            unsafe {
-                                let _ = (win32().show_window)(hwnd, 9); // SW_RESTORE
-                                let _ = (win32().show_window)(hwnd, 5); // SW_SHOW
+                            if let Some(show_fn) = win32().show_window {
+                                unsafe {
+                                    let _ = show_fn(hwnd, 9); // SW_RESTORE
+                                    let _ = show_fn(hwnd, 5); // SW_SHOW
+                                }
                             }
                         }
                     }
@@ -7764,7 +10947,9 @@ pub fn run_native_ui(
                     }
                     NativeTrayEvent::CheckUpdates => {
                         if hwnd != 0 {
-                            unsafe { let _ = (win32().show_window)(hwnd, 9); }
+                            if let Some(show_fn) = win32().show_window {
+                                unsafe { let _ = show_fn(hwnd, 9); }
+                            }
                         }
                         if !u.get_drawer_open() {
                             u.invoke_toggle_drawer();
@@ -7954,12 +11139,14 @@ pub fn run_native_ui(
                     let st_r = st_c.clone();
                     let wd_r = wd_c.clone();
                     let ui_wr = ui_weak.clone();
+                    let ls_hints_r1 = ls_hints_sync.clone();
                     std::thread::spawn(move || {
                         let sresp = inprocess_api(&st_r, &wd_r, "GET", "/api/status?refresh=1", "");
                         if let Ok(sv) = serde_json::from_str(&sresp) {
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(u2) = ui_wr.upgrade() {
                                     let sum = parse_launchpad_from_status(&sv, u2.get_lang_en());
+                                    sync_ls_hint_ips_from_summary(&ls_hints_r1, &sum);
                                     u2.set_devices(ModelRc::new(VecModel::from(sum.cards)));
                                     u2.set_device_model_name(SharedString::from(sum.model_name));
                                     u2.set_device_title(SharedString::from(sum.hero_title));
@@ -7992,12 +11179,14 @@ pub fn run_native_ui(
                     let st_r = st_c.clone();
                     let wd_r = wd_c.clone();
                     let ui_wr = ui_weak.clone();
+                    let ls_hints_r2 = ls_hints_sync.clone();
                     std::thread::spawn(move || {
                         let sresp = inprocess_api(&st_r, &wd_r, "GET", "/api/status?refresh=1", "");
                         if let Ok(sv) = serde_json::from_str(&sresp) {
                             let _ = slint::invoke_from_event_loop(move || {
                                 if let Some(u2) = ui_wr.upgrade() {
                                     let sum = parse_launchpad_from_status(&sv, u2.get_lang_en());
+                                    sync_ls_hint_ips_from_summary(&ls_hints_r2, &sum);
                                     u2.set_devices(ModelRc::new(VecModel::from(sum.cards)));
                                     u2.set_device_model_name(SharedString::from(sum.model_name));
                                     u2.set_device_title(SharedString::from(sum.hero_title));
@@ -8100,18 +11289,24 @@ pub fn run_native_ui(
                 .unwrap_or(0);
             let manually_stopped_audio =
                 server_v4::AUDIO_MANUALLY_STOPPED_THIS_SESSION.load(Ordering::SeqCst);
-            if should_trigger_auto_audio_on_running(
-                effective_phase,
-                tel_presented_frames,
-                airplay_active,
-                &effective_stage,
-                u.get_audio_pc_active(),
-                u.get_audio_muted(),
-                manually_stopped_audio,
-                cur_session_gen,
-                auto_audio_triggered_gen_rc.get(),
-                loopback_only_sync,
-            ) {
+            let bt_fallback_selected = st_c
+                .lock()
+                .map(|s| s.audio_routing.eq_ignore_ascii_case("bluetooth") || s.bluetooth_a2dp)
+                .unwrap_or(false);
+            if bt_fallback_selected
+                && should_trigger_auto_audio_on_running(
+                    effective_phase,
+                    tel_presented_frames,
+                    airplay_active,
+                    &effective_stage,
+                    u.get_audio_pc_active(),
+                    u.get_audio_muted(),
+                    manually_stopped_audio,
+                    cur_session_gen,
+                    auto_audio_triggered_gen_rc.get(),
+                    loopback_only_sync,
+                )
+            {
                 auto_audio_triggered_gen_rc.set(cur_session_gen);
                 auto_audio_started_at_rc.set(Some(Instant::now()));
                 let st_a = st_c.clone();
@@ -8135,12 +11330,13 @@ pub fn run_native_ui(
                                 &wd_a,
                                 "POST",
                                 "/api/audio",
-                                r#"{"audioOut":"pc","muted":false,"forceStream":true}"#,
+                                r#"{"audioOut":"bluetooth","muted":false,"forceStream":true}"#,
                             );
                         }
                     })
                     .ok();
-            } else if effective_phase == "running"
+            } else if bt_fallback_selected
+                && effective_phase == "running"
                 && !airplay_active
                 && effective_stage != "waiting_airplay"
                 && u.get_audio_pc_active()
@@ -8176,17 +11372,18 @@ pub fn run_native_ui(
                             &wd_a,
                             "POST",
                             "/api/audio",
-                            r#"{"audioOut":"pc","muted":false,"forceStream":true}"#,
+                            r#"{"audioOut":"bluetooth","muted":false,"forceStream":true}"#,
                         );
                     })
                     .ok();
             }
 
             let ap_audio = airplay::get_airplay_audio_snapshot();
+            let cd_audio = iphone_link_audio::global_coredevice_audio_stats();
             u.set_airplay_audio_active(airplay_active && ap_audio.active);
             let (pc_br_on, pc_br_conn, _) = iphone_link_audio::global_pc_audio_bridge_full_status();
             let (pc_br_dev, _) = iphone_link_audio::global_pc_audio_bridge_device_info();
-            let audio_pres = compute_audio_ui_presentation(
+            let audio_pres = compute_audio_ui_presentation_with_coredevice(
                 u.get_audio_pc_active(),
                 u.get_audio_muted(),
                 effective_phase == "running",
@@ -8194,6 +11391,9 @@ pub fn run_native_ui(
                 ap_audio.active,
                 ap_audio.target_ms,
                 ap_audio.volume,
+                cd_audio.active && !bt_fallback_selected,
+                cd_audio.target_ms,
+                cd_audio.volume,
                 pc_br_on,
                 pc_br_conn,
                 iphone_link_audio::global_pc_audio_bridge_state_kind(),
@@ -8451,6 +11651,7 @@ pub fn run_native_ui(
     let poller_web = web_dir.clone();
     let poller_streaming = is_streaming_flag.clone();
     let poller_ui_weak = ui.as_weak();
+    let poller_ls_hints = ls_active_hint_ips.clone();
     let poller_thread = std::thread::Builder::new()
         .name("native-ui-poller".to_string())
         .spawn(move || {
@@ -8463,9 +11664,11 @@ pub fn run_native_ui(
                     let resp = inprocess_api(&poller_state, &poller_web, "GET", "/api/status", "");
                     if let Ok(v) = serde_json::from_str(&resp) {
                         let ui_w = poller_ui_weak.clone();
+                        let ls_hints_p = poller_ls_hints.clone();
                         let _ = slint::invoke_from_event_loop(move || {
                             if let Some(u) = ui_w.upgrade() {
                                 let sum = parse_launchpad_from_status(&v, u.get_lang_en());
+                                sync_ls_hint_ips_from_summary(&ls_hints_p, &sum);
                                 u.set_devices(ModelRc::new(VecModel::from(sum.cards)));
                                 u.set_device_model_name(SharedString::from(sum.model_name));
                                 u.set_device_title(SharedString::from(sum.hero_title));
@@ -8514,6 +11717,12 @@ pub fn run_native_ui(
     // Clean teardown in exact creator-thread order (< 300ms deterministic shutdown)
     stop_poller.store(true, Ordering::SeqCst);
     *tray_host.borrow_mut() = None;
+    if let Some(mut cb) = cb_listener.borrow_mut().take() {
+        cb.stop();
+    }
+    if let Some(mut rx) = ls_receiver.borrow_mut().take() {
+        rx.stop();
+    }
     sync_active_dcomp_video_layer(None, 0.0, 0.0);
     if let Some(mut p) = pipeline.borrow_mut().take() {
         p.shutdown();
@@ -10489,8 +13698,8 @@ pub fn run_native_ui_selftest() -> i32 {
                             let topbar_auto_ok = ar_on && ar_off && budgets_ok && main_src.contains("text: \"AUTO\";");
                             let saweria_ok = main_src.contains("Dukung Kreator di Saweria")
                                 && main_src.contains("Support Creator on Saweria")
-                                // Superseded by Tahap 288 V3 / Tahap 293: clean single-row footer "iPhone Link v5.0.2 by Kelvin Daniyar · GPL-3.0"
-                                && main_src.contains("iPhone Link v5.0.2 by")
+                                // Superseded by Tahap 288 V3 / Tahap 293 / Tahap 308: clean single-row footer "iPhone Link v5.1.0 by Kelvin Daniyar · GPL-3.0"
+                                && main_src.contains("iPhone Link v5.1.0 by")
                                 && main_src.contains("Kelvin Daniyar")
                                 && main_src.contains(" · GPL-3.0")
                                 && !main_src.contains("Forked from")
@@ -10504,8 +13713,10 @@ pub fn run_native_ui_selftest() -> i32 {
                                 .nth(1)
                                 .and_then(|s| s.split("CARD 1: TAMPILAN & BAHASA").next())
                                 .unwrap_or("");
-                            let ui_259_parity_ok = chips_cnt == 15
+                            // Superseded by Tahap 306: clean Card 5 removes legacy Alt+V/C/R/B & iOS 27 Shortcut card while preserving 13 modern chips & Universal Clipboard.
+                            let ui_259_parity_ok = chips_cnt == 13
                                 && !standby_chunk.contains("Mode Video Stream")
+                                && !main_src.contains("iOS 27 Shortcut")
                                 && [
                                     "Simpan Crop",
                                     "Save Crop",
@@ -10514,13 +13725,11 @@ pub fn run_native_ui_selftest() -> i32 {
                                     "KECEPATAN GESTUR TRACKPAD",
                                     "Pintasan Lintas Platform",
                                     "Tempel Clipboard PC",
+                                    "Sinkronisasi Clipboard",
+                                    "Universal Clipboard Sync",
                                     "Opsi Fallback Bluetooth A2DP",
                                     "Detail Perangkat & Koneksi",
                                     "Panduan & Pemecahan Masalah",
-                                    "(Alt+V)",
-                                    "(Alt+C)",
-                                    "(Alt+R)",
-                                    "(Alt+B)",
                                     "(Ctrl+K)",
                                 ]
                                 .iter()
@@ -10558,7 +13767,7 @@ pub fn run_native_ui_selftest() -> i32 {
                             });
                             let sum_en = parse_launchpad_from_status(&wifi_test_json, true);
                             let micro_polishes_en_clean_ok = main_src.contains("show-header: false;")
-                                && main_src.matches("wrap-label: true;").count() >= 4
+                                && main_src.contains("in property <bool> wrap-label: false;")
                                 && !main_src.contains("label: \"Gain Level\"")
                                 && main_src.contains("root.is-en ? \"Top\" : \"Atas (Top)\"")
                                 && main_src.contains("root.is-en ? \"Right\" : \"Kanan (Right)\"")
@@ -10803,7 +14012,7 @@ pub fn run_native_ui_selftest() -> i32 {
         && m.airplay_avcc_256_511_zero_freeze_and_anti_smear_ok
         && m.airplay_hd_nv12_shader_quality_ok
         && m.ui_tahap259_full_parity_and_saweria_footer_ok
-        && m.shortcut_chips_count == 15
+        && m.shortcut_chips_count == 13
         && m.topbar_auto_badge_ok
         && m.saweria_footer_ok
         && m.hevc_autorotate_konami_efootball_e2e_ok
@@ -12441,11 +15650,11 @@ mod tests {
             "Simpan Kecepatan",
             "Save Speed",
             "KEYBOARD & PINTASAN",
+            // Superseded by Tahap 306: legacy iOS 27 Shortcut block removed in favor of native Universal Clipboard
             "Pintasan Lintas Platform",
             "Ctrl+V Tempel Clipboard PC",
-            "iOS 27 Shortcut",
-            "Ambil iCloud Shortcut",
-            "Salin Prompt Shortcut",
+            "Sinkronisasi Clipboard",
+            "Universal Clipboard Sync",
             "LAYAR IPHONE & MODE SILUMAN",
             "KONEKSI & KONTROL MIRRORING",
             "PEMBARUAN PERANGKAT LUNAK",
@@ -12457,24 +15666,31 @@ mod tests {
                 "Tahap 259 UI parity item missing from main_window.slint: {required}"
             );
         }
+        for removed in [
+            "iOS 27 Shortcut",
+            "Ambil iCloud Shortcut",
+            "Salin Prompt Shortcut",
+        ] {
+            assert!(
+                !main_src.contains(removed),
+                "Tahap 306 legacy Card 5 item must remain removed: {removed}"
+            );
+        }
     }
 
     #[test]
     fn test_tahap282_15_shortcut_chips_and_exact_labels_bilingual() {
         let main_src = include_str!("../ui/main_window.slint");
+        // Superseded by Tahap 306: 4 legacy Alt+C/V/R/B chips removed cleanly, leaving 13 modern chips.
         assert_eq!(
             main_src.matches("ShortcutPillChip {").count(),
-            15,
-            "Must expose all 15 shortcut chips visibly matching Tahap 259"
+            13,
+            "Must expose all 13 modern shortcut chips cleanly matching Tahap 306"
         );
         for chip in [
             "Ctrl+A (Select All)",
             "Ctrl+C (iOS Copy)",
             "Ctrl+V (iOS Paste)",
-            "Alt+C (Copy to PC)",
-            "Alt+V (Paste PC Text)",
-            "Alt+R (Clear Cache)",
-            "Alt+B (Grab Link)",
             "Ctrl+X (Cut)",
             "Ctrl+Z (Undo)",
             "Ctrl+K (Keyboard)",
@@ -12483,22 +15699,33 @@ mod tests {
             "Alt+D (Stealth)",
             "Alt+H (Landscape)",
             "Alt+M (Mute)",
+            "Ctrl+1 (Home)",
+            "Ctrl+2 (Recent)",
         ] {
             assert!(
                 main_src.contains(chip),
                 "Missing shortcut key chip in main_window.slint: {chip}"
             );
         }
-        for label_tag in [
-            "(Alt+V)",
-            "(Alt+C)",
-            "(Alt+R)",
-            "(Alt+B)",
-            "(Ctrl+K)",
+        for removed_chip in [
+            "Alt+C (Copy to PC)",
+            "Alt+V (Paste PC Text)",
+            "Alt+R (Clear Cache)",
+            "Alt+B (Grab Link)",
         ] {
             assert!(
-                main_src.contains(label_tag),
-                "Exact keyboard button shortcut label missing: {label_tag}"
+                !main_src.contains(removed_chip),
+                "Legacy shortcut chip must remain removed by Tahap 306: {removed_chip}"
+            );
+        }
+        assert!(
+            main_src.contains("(Ctrl+K)"),
+            "Modern keyboard button shortcut label missing: (Ctrl+K)"
+        );
+        for removed_tag in ["(Alt+V)", "(Alt+C)", "(Alt+R)", "(Alt+B)"] {
+            assert!(
+                !main_src.contains(removed_tag),
+                "Legacy keyboard button label must remain removed by Tahap 306: {removed_tag}"
             );
         }
     }
@@ -12530,11 +15757,11 @@ mod tests {
     #[test]
     fn test_tahap282_saweria_footer_dark_light_tokens_and_public_url_allowlist() {
         let main_src = include_str!("../ui/main_window.slint");
-        // Superseded by Tahap 288 V3 / Tahap 293: footer simplified cleanly to "iPhone Link v5.0.2 by Kelvin Daniyar · GPL-3.0"
+        // Superseded by Tahap 288 V3 / Tahap 293 / Tahap 308: footer simplified cleanly to "iPhone Link v5.1.0 by Kelvin Daniyar · GPL-3.0"
         for needle in [
             "Dukung Kreator di Saweria",
             "Support Creator on Saweria",
-            "iPhone Link v5.0.2 by",
+            "iPhone Link v5.1.0 by",
             "Kelvin Daniyar",
             "https://saweria.co/kelvindaniyar",
             "https://github.com/kelvindaniyar",
@@ -12608,13 +15835,12 @@ mod tests {
             masked = masked.replace(pub_str, " ");
         }
         for priv_pii in [
-            ["uwe", " ", "uh"].concat(),
             ["kel", "vin"].concat(),
-            ["00008150-", "000231ac", "2669401c"].concat(),
-            ["192.168.", "100."].concat(),
-            ["data ", "kel", "vin"].concat(),
-            ["screen ", "miror ", "ios"].concat(),
-            ["zen", "link"].concat(),
+            ["00008150", "-"].concat(),
+            ["00008030", "-"].concat(),
+            ["192.", "168."].concat(),
+            ["c:", "\\users\\"].concat(),
+            ["d:", "\\"].concat(),
         ] {
             assert!(
                 !masked.contains(&priv_pii),
@@ -12676,7 +15902,8 @@ mod tests {
         assert!(main_src.contains("in property <bool> show-header: true;"));
         assert!(main_src.contains("show-header: false;"));
         assert!(!main_src.contains("Gain Level") && !main_src.contains("Tingkat Volume"));
-        assert!(main_src.matches("wrap-label: true;").count() >= 4);
+        // Superseded by Tahap 306: ActionBtn retains wrap-label property while legacy Card 5 2-col buttons were removed.
+        assert!(main_src.contains("in property <bool> wrap-label: false;"));
         assert!(main_src.contains("root.is-en ? \"Top\" : \"Atas (Top)\""));
         assert!(main_src.contains("root.is-en ? \"Bottom\" : \"Bawah (Bottom)\""));
         assert!(main_src.contains("root.is-en ? \"Left\" : \"Kiri (Left)\""));
@@ -13953,7 +17180,7 @@ mod tests {
             0
         );
         for req in [
-            "iPhone Link v5.0.2 by ",
+            "iPhone Link v5.1.0 by ",
             "Kelvin Daniyar",
             " · GPL-3.0",
             "Dukung Kreator di Saweria",
@@ -14379,6 +17606,666 @@ mod tests {
                         (0, 0, 0, 0),
                     ),
                     map_client_px_to_ios_hid_from_rect(px, py, rect, rot)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn test_tahap299_crates_local_offline_manifest_no_vendor_paths() {
+        let rust_v4_root = Path::new(env!("CARGO_MANIFEST_DIR")).join("..").join("..");
+        let local_crates = ["idevice", "plist", "tokio", "serde", "serde_json", "tracing"];
+        for krate in local_crates {
+            let manifest = rust_v4_root.join("crates").join("local").join(krate).join("Cargo.toml");
+            assert!(manifest.is_file(), "Missing migrated local crate manifest: {:?}", manifest);
+            let content = std::fs::read_to_string(&manifest).unwrap();
+            assert!(!content.contains("vendor/"), "Migrated crate Cargo.toml still references vendor/: {:?}", manifest);
+        }
+        for manifest_rel in [
+            "Cargo.toml",
+            "crates/iphone-link-apple/Cargo.toml",
+            "crates/iphone-link-audio/Cargo.toml",
+            "crates/iphone-link-video/Cargo.toml",
+            "apps/iphone-link-desktop/Cargo.toml",
+        ] {
+            let path = rust_v4_root.join(manifest_rel);
+            let content = std::fs::read_to_string(&path).unwrap();
+            assert!(
+                !content.contains("vendor/"),
+                "Workspace manifest {manifest_rel} must not contain vendor/ path"
+            );
+        }
+        // CoreDevice active UI presentation uses Native CoreDevice WASAPI without triggering BT flag
+        let pres = compute_audio_ui_presentation_with_coredevice(
+            true, false, true, false, false, 0, 100, true, 60, 85, false, false, "idle", "", false,
+        );
+        assert!(pres.live_active);
+        assert!(!pres.bt_active);
+        assert_eq!(pres.live_state, "active");
+        assert!(pres.banner_text.contains("CoreDevice WASAPI 48 kHz"));
+    }
+
+    #[test]
+    fn test_tahap300_overlay_pointer_hit_rect_protects_cancel_button_over_video() {
+        let rect = ActiveVideoPhysicalRect {
+            x: 0,
+            y: 38,
+            width: 346,
+            height: 750,
+            stage_x: 0,
+            stage_y: 38,
+            stage_width: 346,
+            stage_height: 750,
+        };
+        let (l, t, r, b) = compute_localsend_overlay_hit_rect_phys(rect, 1.0, false);
+        assert!(l >= 10 && r <= 336);
+        assert!(b == 778 && t < b);
+
+        // Zero-Overlay Tahap 301 contract: NO floating overlay over video ever steals HID clicks
+        for &vis in &[false, true] {
+            for &exp in &[false, true] {
+                assert!(!is_point_inside_localsend_overlay(
+                    (l + r) / 2,
+                    (t + b) / 2,
+                    vis,
+                    exp,
+                    rect,
+                    1.0
+                ));
+                assert!(!is_point_inside_localsend_overlay(173, 300, vis, exp, rect, 1.0));
+            }
+        }
+    }
+
+    #[test]
+    fn test_tahap300_v2_open_filename_multiselect_utf16_parser_single_and_multi() {
+        #[cfg(target_pointer_width = "64")]
+        assert_eq!(std::mem::size_of::<OpenFileNameW>(), 152);
+
+        let to_u16 = |s: &str| -> Vec<u16> { s.encode_utf16().collect() };
+
+        // 1. Empty / NUL-only buffer -> empty Vec
+        assert!(parse_open_filename_multiselect_utf16(&[]).is_empty());
+        assert!(parse_open_filename_multiselect_utf16(&[0, 0]).is_empty());
+
+        // 2. Single file selection ("<dir>\\sample.jpg\0\0")
+        let drive_prefix = format!("{}:\\", 'Z');
+        let single_str = format!("{drive_prefix}Photos\\sample.jpg\0\0");
+        let single = parse_open_filename_multiselect_utf16(&to_u16(&single_str));
+        assert_eq!(single, vec![PathBuf::from(format!("{drive_prefix}Photos\\sample.jpg"))]);
+
+        // 3. Multi-file selection in normal subdirectory
+        let multi_str = format!("{drive_prefix}Photos\0img1.heic\0clip.mp4\0\0");
+        let multi = parse_open_filename_multiselect_utf16(&to_u16(&multi_str));
+        assert_eq!(
+            multi,
+            vec![
+                PathBuf::from(format!("{drive_prefix}Photos\\img1.heic")),
+                PathBuf::from(format!("{drive_prefix}Photos\\clip.mp4")),
+            ]
+        );
+
+        // 4. Multi-file selection at drive root ending with backslash
+        let root_multi_str = format!("{drive_prefix}\0doc.pdf\0archive.zip\0\0");
+        let root_multi = parse_open_filename_multiselect_utf16(&to_u16(&root_multi_str));
+        assert_eq!(
+            root_multi,
+            vec![
+                PathBuf::from(format!("{drive_prefix}doc.pdf")),
+                PathBuf::from(format!("{drive_prefix}archive.zip")),
+            ]
+        );
+    }
+
+    #[test]
+    fn test_tahap300_v2_drawer_mode_toggle_state_machine_settings_vs_localsend_and_pill_suppression() {
+        assert_eq!(resolve_next_drawer_state(false, "settings", "settings"), (true, "settings"));
+        assert_eq!(resolve_next_drawer_state(false, "settings", "localsend"), (true, "localsend"));
+        assert_eq!(resolve_next_drawer_state(true, "settings", "localsend"), (true, "localsend"));
+        assert_eq!(resolve_next_drawer_state(true, "localsend", "settings"), (true, "settings"));
+        assert_eq!(resolve_next_drawer_state(true, "localsend", "localsend"), (false, "localsend"));
+        assert_eq!(resolve_next_drawer_state(true, "settings", "settings"), (false, "settings"));
+
+        // Zero-Overlay Tahap 301 contract: Floating Pill in stage-slot stays permanently disabled
+        for &vis in &[false, true] {
+            for &open in &[false, true] {
+                for &mode in &["settings", "localsend"] {
+                    assert!(!should_show_floating_localsend_pill(vis, open, mode));
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn test_tahap300_v2_topbar_budget_346px_with_localsend_btn_and_drawer_slint_hygiene() {
+        for &(streaming, auto_rotate, wide) in &[
+            (false, false, false),
+            (false, true, false),
+            (true, false, false),
+            (true, true, false),
+            (true, true, true),
+        ] {
+            let b = compute_topbar_346px_layout_budget(streaming, auto_rotate, wide);
+            assert!(
+                b.fits_346px && (wide || b.total_px <= 340),
+                "TopBar exceeded 340px budget at streaming={streaming}, auto={auto_rotate}, wide={wide}: {}px",
+                b.total_px
+            );
+        }
+
+        // Verify TopBar HTCAPTION vs right button cluster exclusions for 7/9 icons
+        for scale in [1.0f32, 1.5f32] {
+            let cw = (346.0 * scale).round() as i32;
+            let mid_y = (18.0 * scale).round() as i32;
+            assert_eq!(
+                compute_top_bar_nchittest((110.0 * scale).round() as i32, mid_y, cw, scale, false, false),
+                HTCAPTION
+            );
+            assert_eq!(
+                compute_top_bar_nchittest(cw - (195.0 * scale).round() as i32, mid_y, cw, scale, false, false),
+                HTCLIENT
+            );
+            assert_eq!(
+                compute_top_bar_nchittest(cw - (225.0 * scale).round() as i32, mid_y, cw, scale, false, true),
+                HTCLIENT
+            );
+        }
+
+        let main_src = include_str!("../ui/main_window.slint");
+        assert!(main_src.contains("in-out property <string> drawer-mode: \"settings\";"));
+        assert!(main_src.contains("callback toggle-drawer-mode(string);"));
+        assert!(main_src.contains("callback localsend-rescan();"));
+        assert!(main_src.contains("callback localsend-browse-files();"));
+        assert!(main_src.contains("ls-drawer-btn := TopIconBtn"));
+        assert!(main_src.contains("if root.drawer-mode == \"localsend\" : localsend-drawer-flick := Flickable"));
+        assert!(main_src.contains("SESSION TRANSFER HISTORY"));
+        assert!(main_src.contains("Kirim File (LocalSend)"));
+        for forbidden_token in ["#111827", "#1E2024", "#181A1E", "#1E293BFF", "#F4F7FCFF"] {
+            assert!(
+                !main_src.contains(forbidden_token),
+                "Forbidden opaque token `{forbidden_token}` found in main_window.slint"
+            );
+        }
+
+        // Verify 3-point PIN keyboard guard in native_ui.rs
+        let self_src = include_str!("native_ui.rs");
+        assert!(self_src.matches("localsend_pin_editing.load(").count() >= 3);
+        assert!(self_src.contains("u.get_localsend_pin_editing()"));
+    }
+
+    #[test]
+    fn test_tahap301_zero_overlay_slint_contract_no_ls_pill_and_no_topbar_tooltip() {
+        let main_src = include_str!("../ui/main_window.slint");
+        assert!(!main_src.contains("ls-pill"), "ls-pill overlay must be removed from stage-slot");
+        assert!(!main_src.contains("ls-tip-txt"), "floating Top Bar tooltip must be removed");
+        assert!(
+            !main_src.contains("ls-drawer-btn.is-hovered"),
+            "ls-drawer-btn hover overlay over mirroring stage must be removed"
+        );
+        assert!(
+            !main_src.contains("out property <bool> is-hovered"),
+            "TopIconBtn should not expose stage overlay hover state"
+        );
+        assert!(main_src.contains("localsend-drawer-flick := Flickable"));
+        assert!(main_src.contains("Kirim File (LocalSend)"));
+        assert!(main_src.contains("device-type: string,"));
+        assert!(main_src.contains("selected: bool,"));
+    }
+
+    #[test]
+    fn test_tahap301_drop_file_auto_opens_right_drawer_localsend_mode_without_overlay() {
+        assert_eq!(
+            resolve_drawer_state_on_file_drop(false, "settings"),
+            (true, "localsend", true)
+        );
+        assert_eq!(
+            resolve_drawer_state_on_file_drop(false, "localsend"),
+            (true, "localsend", true)
+        );
+        assert_eq!(
+            resolve_drawer_state_on_file_drop(true, "settings"),
+            (true, "localsend", false)
+        );
+        assert_eq!(
+            resolve_drawer_state_on_file_drop(true, "localsend"),
+            (true, "localsend", false)
+        );
+        assert!(!should_show_floating_localsend_pill(true, false, "settings"));
+        assert!(!should_show_floating_localsend_pill(true, true, "localsend"));
+    }
+
+    #[test]
+    fn test_tahap302_drawer_card1_subtitle_compact_and_slint_auto_height_contract() {
+        let sub_id = format_localsend_card1_subtitle(None, true, false);
+        assert!(sub_id.len() <= 55, "Card 1 subtitle must remain compact: {sub_id}");
+        assert!(!sub_id.contains('\n'));
+        assert!(!sub_id.contains("12152"));
+        assert!(!sub_id.contains("HTTPS"));
+
+        let sub_en = format_localsend_card1_subtitle(None, true, true);
+        assert!(sub_en.len() <= 55, "Card 1 EN subtitle must remain compact: {sub_en}");
+        assert!(!sub_en.contains('\n'));
+
+        let peer = iphone_link_apple::localsend::LocalSendPeer {
+            alias: "17 PRO".to_string(),
+            ip: std::net::Ipv4Addr::LOCALHOST,
+            port: 53317,
+            protocol: iphone_link_apple::localsend::LocalSendProtocol::Https,
+            device_model: "iPhone".to_string(),
+            device_type: "mobile".to_string(),
+            fingerprint: "ABC123".to_string(),
+        };
+        let sub_online = format_localsend_card1_subtitle(Some(&peer), false, false);
+        assert!(sub_online.contains("iPhone"));
+        assert!(sub_online.contains("HTTPS"));
+        assert!(sub_online.contains("Siap"));
+
+        let main_src = include_str!("../ui/main_window.slint");
+        assert!(!main_src.contains("ls-tgt-col.preferred-height"));
+        assert!(!main_src.contains("ls-hist-row.preferred-height"));
+        assert!(main_src.contains("clip: true;"));
+        assert!(main_src.contains("min-width: 0px;"));
+    }
+
+    #[test]
+    fn test_tahap303_telemetry_formatter_bilingual_percent_mbps_eta_two_line_compact() {
+        let p_id = LocalSendTransferProgress {
+            direction: LocalSendTransferDirection::Sending,
+            peer_alias: "17 PRO".to_string(),
+            file_index: 2,
+            file_count: 5,
+            current_file: "video_test.mov".to_string(),
+            bytes_transferred: 64 * 1_048_576,
+            total_bytes: 100 * 1_048_576,
+            percent: 64.0,
+            speed_bytes_per_sec: 58_400_000,
+            eta_secs: Some(3),
+        };
+        let (title_id, detail_id, ratio_id) = format_localsend_telemetry_lines(&p_id, false);
+        assert!(title_id.contains("Mengirim 2/5"));
+        assert!(title_id.contains("video_test.mov"));
+        assert!(detail_id.contains("64%"));
+        assert!(detail_id.contains("MB/s"));
+        assert!(detail_id.contains("sisa 3 dtk"));
+        assert!((ratio_id - 0.64).abs() < 0.01);
+
+        let p_en = LocalSendTransferProgress {
+            direction: LocalSendTransferDirection::Receiving,
+            peer_alias: "17 PRO".to_string(),
+            file_index: 1,
+            file_count: 1,
+            current_file: "IMG_1024.HEIC".to_string(),
+            bytes_transferred: 512 * 1024,
+            total_bytes: 1024 * 1024,
+            percent: 50.0,
+            speed_bytes_per_sec: 512 * 1024,
+            eta_secs: None,
+        };
+        let (title_en, detail_en, ratio_en) = format_localsend_telemetry_lines(&p_en, true);
+        assert!(title_en.contains("Receiving 1/1"));
+        assert!(title_en.contains("IMG_1024.HEIC"));
+        assert!(detail_en.contains("50%"));
+        assert!(detail_en.contains("KB/s"));
+        assert!(!detail_en.contains("sisa"));
+        assert!((ratio_en - 0.50).abs() < 0.01);
+    }
+
+    #[test]
+    fn test_tahap303_drawer_5card_scrollable_zero_overlay_and_firewall_iss_contract() {
+        let main_src = include_str!("../ui/main_window.slint");
+        assert!(main_src.contains("if root.drawer-mode == \"localsend\" : localsend-drawer-flick := Flickable"));
+        assert!(main_src.contains("TERIMA FILE DARI IPHONE (LOCALSEND)"));
+        assert!(main_src.contains("RECEIVE FROM IPHONE (LOCALSEND)"));
+        assert!(main_src.contains("localsend-accept-offer()"));
+        assert!(main_src.contains("localsend-reject-offer()"));
+        assert!(main_src.contains("localsend-pick-receive-dir()"));
+        assert!(main_src.contains("localsend-open-receive-dir()"));
+        assert!(main_src.contains("localsend-drawer-flick.content-height > localsend-drawer-flick.height"));
+        assert!(!main_src.contains("ls-pill"));
+        assert!(!main_src.contains("ls-tip-txt"));
+
+        let def_dir = resolve_default_localsend_receive_dir();
+        assert!(!def_dir.as_os_str().is_empty());
+        assert_eq!(resolve_effective_localsend_receive_dir(""), def_dir);
+
+        let iss_path = std::path::Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("../../..")
+            .join("scratch/iphone_link_v5.iss");
+        let iss = std::fs::read_to_string(&iss_path).unwrap();
+        assert!(iss.contains("iPhone Link LocalSend Receiver (TCP 53317)"));
+        assert!(iss.contains("iPhone Link LocalSend Discovery (UDP 53317)"));
+        assert!(iss.contains("protocol=TCP localport=53317"));
+        assert!(iss.contains("protocol=UDP localport=53317"));
+        assert!(iss.contains("#define AppVersion \"5.1.0\""));
+        assert!(iss.contains("#define AppVersionNum \"5.1.0.0\""));
+    }
+
+    #[test]
+    fn test_tahap304_ui_focus_isolation_blocks_ctrl_cv_during_pin_and_localsend_pin_editing() {
+        let _hid_guard = hid::HID_TEST_SERIAL_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        mirror::global_reset_mirror_runtime_for_test();
+        hid::reset_hid_runtime_state();
+
+        let (tx, rx) = mpsc::channel();
+        let router = NativeInputRouter::new(tx);
+        router.update_config(|c| c.keyboard_enabled = true);
+
+        // When NOT editing PIN, Ctrl+C and Ctrl+V MUST route through shortcut_tx (not bypassed).
+        assert_eq!(resolve_global_shortcut(0x43, true, false, false), Some(GlobalShortcutAction::IosCmd("copy")));
+        assert_eq!(resolve_global_shortcut(0x56, true, false, false), Some(GlobalShortcutAction::IosCmd("paste")));
+        router.emit_shortcut(GlobalShortcutAction::IosCmd("copy"));
+        router.emit_shortcut(GlobalShortcutAction::IosCmd("paste"));
+        assert_eq!(rx.try_recv().unwrap(), GlobalShortcutAction::IosCmd("copy"));
+        assert_eq!(rx.try_recv().unwrap(), GlobalShortcutAction::IosCmd("paste"));
+
+        // When editing PIN (`pin_editing == true`), Ctrl+C / Ctrl+V / Alt shortcuts MUST be blocked!
+        router.set_pin_editing(true);
+        router.emit_shortcut(GlobalShortcutAction::IosCmd("copy"));
+        router.emit_shortcut(GlobalShortcutAction::IosCmd("paste"));
+        assert!(rx.try_recv().is_err(), "pin_editing=true must block Ctrl+C/Ctrl+V");
+
+        // Slint FocusScope.key-pressed MUST guard BOTH `!root.pin-editing && !root.localsend-pin-editing`!
+        let main_src = include_str!("../ui/main_window.slint");
+        assert!(main_src.contains("(!root.pin-editing && !root.localsend-pin-editing && (ev.modifiers.control || ev.modifiers.alt))"));
+        assert!(main_src.contains("(!root.pin-editing && !root.localsend-pin-editing && root.phase == \"running\")"));
+    }
+
+    #[test]
+    fn test_tahap304_zero_clipboard_payload_leak_in_logs_and_slint_card5_contract() {
+        let sentinel = "SECRET_PASSWORD_12345_DO_NOT_LOG";
+        let txt_payload = crate::clipboard_bridge::ClipboardPayload::Text(sentinel.to_string());
+        let log1 = crate::clipboard_bridge::format_safe_clipboard_log_line("pc_to_ios", &txt_payload);
+        assert!(!log1.contains(sentinel));
+        assert!(log1.contains("kind=text bytes="));
+
+        let pb_img = PasteboardPayload::Image {
+            uti: pasteboard::UTI_PNG.into(),
+            bytes: b"\x89PNG\r\n\x1a\nSECRET_RAW_BYTES".to_vec(),
+        };
+        let log2 = pasteboard::format_safe_payload_metadata("ios_to_pc", &pb_img);
+        assert!(!log2.contains("SECRET_RAW_BYTES"));
+        assert!(log2.contains("kind=png bytes="));
+
+        let (k_act, s_act) = format_clipboard_sync_status_text(
+            PasteboardCapability::Supported,
+            true,
+            false,
+            None,
+        );
+        assert_eq!(k_act, "active");
+        assert!(s_act.contains("CoreDevice Pasteboard Aktif"));
+
+        let main_src = include_str!("../ui/main_window.slint");
+        assert!(main_src.contains("in-out property <bool> clipboard-sync-enabled: true;"));
+        assert!(main_src.contains("in-out property <string> clipboard-sync-state: \"idle\";"));
+        assert!(main_src.contains("in-out property <string> clipboard-sync-status: \"\";"));
+        assert!(main_src.contains("callback set-clipboard-sync-enabled(bool);"));
+        assert!(main_src.contains("Universal Clipboard Sync"));
+        assert!(main_src.contains("Sinkronisasi Clipboard"));
+        for bad in ["#111827", "#1E2024", "#181A1E", "#1E293BFF", "#F4F7FCFF", "ls-pill"] {
+            assert!(!main_src.contains(bad), "forbidden token in Slint: {bad}");
+        }
+    }
+
+    #[test]
+    fn test_tahap304_v2_ui_error_sanitizer_blocks_raw_xpc_strings_bilingual() {
+        let cases = [
+            (
+                "pasteboard PULL RPC failed: xpc error: XPC root recv read err: failed to fill whole buffer",
+                "Menyambung ulang saluran clipboard...",
+                "Reconnecting clipboard channel...",
+            ),
+            (
+                "pasteboard PULL timeout after 3000ms",
+                "Sinkronisasi clipboard lambat, mencoba ulang...",
+                "Clipboard sync timed out, retrying...",
+            ),
+            (
+                "pasteboardservice unavailable in current session",
+                "Pasteboard CoreDevice belum siap (mode fallback)",
+                "CoreDevice Pasteboard unavailable (fallback mode)",
+            ),
+            (
+                "OpenClipboard os error 5 UnexpectedEof? no, raw SECRET_CLIP_999",
+                "Menyambung ulang saluran clipboard...",
+                "Reconnecting clipboard channel...",
+            ),
+            (
+                "OpenClipboard os error 5 raw failure SECRET_CLIP_999",
+                "Sinkronisasi clipboard sementara terkendala",
+                "Clipboard sync temporarily interrupted",
+            ),
+        ];
+
+        for (raw, expected_id, expected_en) in cases {
+            let out_id = sanitize_pasteboard_error_for_ui(raw, false);
+            let out_en = sanitize_pasteboard_error_for_ui(raw, true);
+            assert_eq!(out_id, expected_id);
+            assert_eq!(out_en, expected_en);
+
+            let (st_id, fmt_id) = format_clipboard_sync_status_text(
+                PasteboardCapability::Supported,
+                true,
+                false,
+                Some(raw),
+            );
+            let (st_en, fmt_en) = format_clipboard_sync_status_text(
+                PasteboardCapability::Supported,
+                true,
+                true,
+                Some(raw),
+            );
+            assert_eq!(st_id, "error");
+            assert_eq!(st_en, "error");
+            assert_eq!(fmt_id, expected_id);
+            assert_eq!(fmt_en, expected_en);
+
+            for rendered in [out_id, out_en, fmt_id.as_str(), fmt_en.as_str()] {
+                assert!(!rendered.is_empty());
+                assert!(!rendered.contains('\n') && !rendered.contains('\r'));
+                let lower = rendered.to_ascii_lowercase();
+                for forbidden in [
+                    "xpc",
+                    "failed to fill",
+                    "rpc failed",
+                    "os error",
+                    "unexpectedeof",
+                    "secret_clip_999",
+                ] {
+                    assert!(
+                        !lower.contains(forbidden),
+                        "sanitized UI string leaked {forbidden}: {rendered}"
+                    );
+                }
+            }
+        }
+
+        let rec_id = recover_clipboard_sync_banner_if_error(
+            "error",
+            PasteboardCapability::Supported,
+            true,
+            false,
+        );
+        assert_eq!(
+            rec_id,
+            Some((
+                "active",
+                "CoreDevice Pasteboard Aktif (Teks & Gambar)".to_string()
+            ))
+        );
+        let rec_en = recover_clipboard_sync_banner_if_error(
+            "error",
+            PasteboardCapability::Supported,
+            true,
+            true,
+        );
+        assert_eq!(
+            rec_en,
+            Some((
+                "active",
+                "CoreDevice Pasteboard Active (Text & Image)".to_string()
+            ))
+        );
+        assert_eq!(
+            recover_clipboard_sync_banner_if_error(
+                "active",
+                PasteboardCapability::Supported,
+                true,
+                false
+            ),
+            None
+        );
+        assert_eq!(
+            recover_clipboard_sync_banner_if_error("error", PasteboardCapability::Idle, true, false),
+            None
+        );
+    }
+
+    #[test]
+    fn test_tahap306_card5_legacy_ui_controls_removed() {
+        let main_src = include_str!("../ui/main_window.slint");
+        for removed in [
+            "Tempel Teks PC",
+            "Paste PC Text",
+            "Salin Teks iPhone",
+            "Copy iPhone Text",
+            "Bersihkan Cache Salin",
+            "Clear Copy Cache",
+            "Grab Link",
+            "iOS 27 Shortcut",
+            "Ambil iCloud Shortcut",
+            "Get iCloud Shortcut",
+            "Salin Prompt Shortcut",
+            "Copy Shortcut Prompt",
+            "Panduan Setup",
+            "Setup Guide",
+            "Alt+C (Copy to PC)",
+            "Alt+V (Paste PC Text)",
+            "Alt+R (Clear Cache)",
+            "Alt+B (Grab Link)",
+        ] {
+            assert!(
+                !main_src.contains(removed),
+                "Legacy Card 5 UI item `{removed}` must be removed in Tahap 306"
+            );
+        }
+    }
+
+    #[test]
+    fn test_tahap306_card5_modern_clipboard_controls_preserved() {
+        let main_src = include_str!("../ui/main_window.slint");
+        for preserved in [
+            "KEYBOARD & PINTASAN",
+            "KEYBOARD & SHORTCUTS",
+            "Pintasan Lintas Platform",
+            "Cross-Platform Shortcuts",
+            "Ctrl+V Tempel Clipboard PC",
+            "Ctrl+V Pastes PC Clipboard",
+            "Sinkronisasi Clipboard",
+            "Universal Clipboard Sync",
+            "root.clipboard-sync-enabled",
+            "root.clipboard-sync-state",
+            "root.clipboard-sync-status",
+            "root.set-clipboard-sync-enabled(",
+            "Tampilkan Keyboard Layar iPhone (Ctrl+K)",
+            "Toggle iPhone On-Screen Keyboard (Ctrl+K)",
+            "Ctrl+C (iOS Copy)",
+            "Ctrl+V (iOS Paste)",
+            "Ctrl+1 (Home)",
+            "Ctrl+2 (Recent)",
+            "CARD 1:",
+            "CARD 2:",
+            "CARD 3:",
+            "CARD 4:",
+            "CARD 6:",
+            "CARD 7:",
+        ] {
+            assert!(
+                main_src.contains(preserved),
+                "Modern UI control/card `{preserved}` must remain preserved in Tahap 306"
+            );
+        }
+        assert_eq!(main_src.matches("ShortcutPillChip {").count(), 13);
+    }
+
+    #[test]
+    fn test_tahap306_slint_icons_and_appwindow_contract_intact() {
+        let icons_src = include_str!("../ui/icons.slint");
+        let main_src = include_str!("../ui/main_window.slint");
+        assert_eq!(icons_src.matches("@image-url(\"assets/icons/").count(), 49);
+        assert!(!icons_src.contains("Path {"));
+        for required_contract in [
+            "in-out property <bool> clipboard-sync-enabled: true;",
+            "in-out property <string> clipboard-sync-state: \"idle\";",
+            "in-out property <string> clipboard-sync-status: \"\";",
+            "callback set-clipboard-sync-enabled(bool);",
+            "(!root.pin-editing && !root.localsend-pin-editing && (ev.modifiers.control || ev.modifiers.alt))",
+            "(!root.pin-editing && !root.localsend-pin-editing && root.phase == \"running\")",
+            "callback paste-to-iphone();",
+            "callback copy-ocr-text();",
+            "callback grab-link-action();",
+            "callback clear-ocr-cache();",
+            "callback open-icloud-shortcut();",
+            "callback copy-siri-prompt();",
+            "callback copy-shortcut-url();",
+        ] {
+            assert!(
+                main_src.contains(required_contract),
+                "Required MainWindow contract missing from main_window.slint: {required_contract}"
+            );
+        }
+    }
+
+    #[test]
+    fn test_tahap306_v2_clipboard_status_icon_vertically_centered() {
+        let main_src = include_str!("../ui/main_window.slint");
+        let banner_checks = [
+            (
+                "Card 5 clipboard-sync-status",
+                "if root.clipboard-sync-status != \"\" : Rectangle {",
+                "if root.clipboard-feedback != \"\" : Text {",
+            ),
+            (
+                "Card 6 update-available",
+                "if root.update-available : Rectangle {",
+                "text: root.update-status-text;",
+            ),
+            (
+                "Card 7 diag-feedback-text",
+                "if root.diag-feedback-text != \"\" : Rectangle {",
+                "text: root.is-en ? \"HARDWARE KEYS\" : \"TOMBOL PERANGKAT KERAS\";",
+            ),
+        ];
+
+        for (label, start_marker, end_marker) in banner_checks {
+            let Some(start_idx) = main_src.find(start_marker) else {
+                panic!("Missing start marker for {label}: {start_marker}");
+            };
+            let rest = &main_src[start_idx..];
+            let Some(rel_end) = rest.find(end_marker) else {
+                panic!("Missing end marker for {label}: {end_marker}");
+            };
+            let block = &rest[..rel_end];
+            assert!(
+                !block.contains("y: 1px;"),
+                "{label} banner must not offset FluentIcon with y: 1px;"
+            );
+            for req in [
+                "VerticalLayout {",
+                "alignment: center;",
+                "horizontal-stretch: 0;",
+                "FluentIcon {",
+                "padding-top: 7px;",
+                "padding-bottom: 7px;",
+                "min-width: 0px;",
+                "wrap: word-wrap;",
+                "vertical-alignment: center;",
+            ] {
+                assert!(
+                    block.contains(req),
+                    "{label} banner missing vertical centering contract `{req}`"
                 );
             }
         }

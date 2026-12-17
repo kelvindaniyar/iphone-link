@@ -3563,8 +3563,22 @@ pub fn global_set_screen_error(udid: Option<&str>, transport: &str, err_msg: &st
     g.screen_status_json(now_ms)
 }
 
+static COREDEVICE_PC_AUDIO_PREFERRED: AtomicBool = AtomicBool::new(true);
+
+pub fn set_coredevice_pc_audio_preferred(preferred: bool) {
+    COREDEVICE_PC_AUDIO_PREFERRED.store(preferred, Ordering::SeqCst);
+}
+
+pub fn is_coredevice_pc_audio_preferred() -> bool {
+    COREDEVICE_PC_AUDIO_PREFERRED.load(Ordering::SeqCst)
+}
+
 /// 4. Resets userspace tunnel cleanly so `Cable -> Stop -> Wi-Fi -> Stop -> Cable` never collides.
 pub fn global_stop_screen() -> StopScreenOutcome {
+    if let Some(usages) = iphone_link_audio::global_zero_double_audio_guard().on_stream_stop() {
+        let _ = crate::physical_stream::dispatch_zero_double_audio_usages(usages);
+    }
+    iphone_link_audio::stop_global_coredevice_audio_player();
     stop_active_physical_worker();
     clear_latest_airplay_avcc_snapshot();
     reset_hevc_bitrate_telemetry();
@@ -3732,6 +3746,25 @@ pub fn global_configure_audio(
     lip_sync: Option<bool>,
     active_override: Option<bool>,
 ) -> String {
+    if let Some(mode) = audio_out {
+        let norm = mode.trim().to_ascii_lowercase();
+        let prefer_pc = norm != "device" && norm != "iphone" && norm != "off";
+        set_coredevice_pc_audio_preferred(prefer_pc);
+    }
+    iphone_link_audio::set_global_coredevice_audio_config(
+        volume.map(|v| v.clamp(0, 100) as u32),
+        buffer_preset,
+        lip_sync,
+        None,
+    );
+    if let Some(m) = muted {
+        iphone_link_audio::set_global_coredevice_audio_muted(m || !is_coredevice_pc_audio_preferred());
+    } else if audio_out.is_some() {
+        let is_bt = audio_out
+            .map(|m| m.trim().eq_ignore_ascii_case("bluetooth") || m.trim().eq_ignore_ascii_case("bt"))
+            .unwrap_or(false);
+        iphone_link_audio::set_global_coredevice_audio_muted(!is_coredevice_pc_audio_preferred() || is_bt);
+    }
     let mut g = mirror_runtime().lock().unwrap_or_else(|e| e.into_inner());
     g.audio
         .configure(audio_out, volume, muted, buffer_preset, lip_sync, active_override);

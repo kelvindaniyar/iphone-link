@@ -1,10 +1,10 @@
 [package]
 name = "iphone-link-apple"
-version = "5.0.2"
+version = "5.1.0"
 edition = "2021"
 
 [dependencies]
-idevice = { version = "=0.1.68", path = "../../vendor/idevice", default-features = false, features = [
+idevice = { version = "=0.1.68", path = "../local/idevice", default-features = false, features = [
     "ring",
     "amfi",
     "usbmuxd",
@@ -23,8 +23,8 @@ idevice = { version = "=0.1.68", path = "../../vendor/idevice", default-features
 ] }
 iphone-link-audio = { path = "../iphone-link-audio" }
 iphone-link-video = { path = "../iphone-link-video" }
-tokio = { version = "1", path = "../../vendor/tokio", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util"] }
-plist = { version = "1.7", path = "../../vendor/plist" }
-serde = { version = "1.0", path = "../../vendor/serde", features = ["derive"] }
-serde_json = { version = "1.0", path = "../../vendor/serde_json" }
-tracing = { version = "0.1", path = "../../vendor/tracing" }
+tokio = { version = "1", path = "../local/tokio", features = ["rt-multi-thread", "macros", "net", "sync", "time", "io-util"] }
+plist = { version = "1.7", path = "../local/plist" }
+serde = { version = "1.0", path = "../local/serde", features = ["derive"] }
+serde_json = { version = "1.0", path = "../local/serde_json" }
+tracing = { version = "0.1", path = "../local/tracing" }

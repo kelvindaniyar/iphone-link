@@ -80,7 +80,7 @@ pub static LATEST_SHORTCUT_URL_CACHE: Mutex<(String, u64)> = Mutex::new((String:
 pub static DEBUG_METRICS_HISTORY: Mutex<Vec<String>> = Mutex::new(Vec::new());
 pub const STANDALONE_INPROCESS_ONLY: bool = true;
 pub const INPROCESS_ROUTE_COUNT: usize = 50;
-pub const APP_VERSION_V5: &str = "5.0.2";
+pub const APP_VERSION_V5: &str = "5.1.0";
 pub const APP_EDITION_V5: &str = "100% Pure Native Rust (Zero Python & Zero PowerShell)";
 
 // Compile-time Zero-I/O Embedded Web & Icon Assets (Tahap 232)
@@ -2316,7 +2316,7 @@ html[data-theme="light"] #stream-mode-desc {
 
 pub const V4_BRIDGE_JS: &str = r#"/* v4_bridge.js - Native Rust IPC Shim for pywebview.api (Tahap 184 / v5.0.0) */
 (function() {
-    console.log("[iPhone Link v5.0 Native Rust] Bridge initialized");
+    console.log("[iPhone Link v5.1 Native Rust] Bridge initialized");
 
     function sanitizePinDigits(rawVal) {
         return String(rawVal || '').replace(/\D/g, '').slice(0, 6);
@@ -4002,12 +4002,12 @@ pub const V4_BRIDGE_JS: &str = r#"/* v4_bridge.js - Native Rust IPC Shim for pyw
     function syncVersionLabels() {
         try {
             var updVer = document.getElementById('update-current-version');
-            if (updVer && updVer.textContent.trim() !== 'iPhone Link v5.0.2') {
-                updVer.textContent = 'iPhone Link v5.0.2';
+            if (updVer && updVer.textContent.trim() !== 'iPhone Link v5.1.0') {
+                updVer.textContent = 'iPhone Link v5.1.0';
             }
             var credName = document.querySelector('.credit-app-name');
-            if (credName && credName.textContent.trim() !== 'iPhone Link v5.0') {
-                credName.textContent = 'iPhone Link v5.0';
+            if (credName && credName.textContent.trim() !== 'iPhone Link v5.1') {
+                credName.textContent = 'iPhone Link v5.1';
             }
         } catch (_) {}
     }
@@ -4051,7 +4051,7 @@ pub const V4_BRIDGE_JS: &str = r#"/* v4_bridge.js - Native Rust IPC Shim for pyw
                     '  <p data-i18n="updater.info"></p>',
                     '</div>',
                     '<div class="update-card-body" id="update-card-body">',
-                    '  <div class="update-version-label" id="update-current-version">iPhone Link v5.0.2</div>',
+                    '  <div class="update-version-label" id="update-current-version">iPhone Link v5.1.0</div>',
                     '  <div class="update-row">',
                     '    <span class="update-row-label" data-i18n="updater.auto_check">' + (isEn ? 'Check automatically on startup' : 'Cek pembaruan otomatis saat dibuka') + '</span>',
                     '    <button type="button" class="toggle-switch is-active" id="toggle-auto-update-check" role="switch" aria-checked="true" aria-label="Auto check updates"><span class="toggle-switch-thumb"></span></button>',
@@ -5902,11 +5902,15 @@ pub struct AppState {
     pub bluetooth_a2dp: bool,
     pub cross_platform_shortcuts: bool,
     pub paste_pc_clipboard: bool,
+    pub clipboard_sync_enabled: bool,
     pub restore_steps: i32,
     pub device_profile: String,
     pub update_channel: String,
     pub auto_check_update: bool,
     pub updater: UpdateStateCache,
+    pub localsend_receiver_enabled: bool,
+    pub localsend_quick_save: bool,
+    pub localsend_receive_dir: String,
     pub server_port: u16,
     pub geometry: WindowGeometryManager,
 }
@@ -5942,11 +5946,15 @@ impl Default for AppState {
             bluetooth_a2dp: false,
             cross_platform_shortcuts: true,
             paste_pc_clipboard: true,
+            clipboard_sync_enabled: true,
             restore_steps: 4,
             device_profile: "auto".to_string(),
             update_channel: "stable".to_string(),
             auto_check_update: true,
             updater: UpdateStateCache::default(),
+            localsend_receiver_enabled: true,
+            localsend_quick_save: false,
+            localsend_receive_dir: String::new(),
             server_port: DEFAULT_PORT,
             geometry: WindowGeometryManager::new(1.0),
         }
@@ -6517,7 +6525,7 @@ fn extract_crop_object_slice(raw: &str) -> Option<&str> {
 fn format_user_settings_json(st: &AppState, folder_id: &str, has_file: bool, unlock_pin: &str) -> String {
     let bt_on = st.bluetooth_a2dp || st.audio_routing == "bluetooth";
     format!(
-        r#"{{"isFreshFolder":false,"folderInstanceId":"{}","hasUserSettingsFile":{},"unlockPin":"{}","lastSelectedUdid":"{}","crop":{{"top":{},"bottom":{},"left":{},"right":{}}},"fitMode":"{}","theme":"{}","transport":"{}","audioOut":"{}","audioTarget":"{}","audioSinkEnabled":{},"bluetoothA2dp":{},"audioVolume":{},"pcVolume":{},"audioMuted":{},"pcMuted":{},"audioBufferPreset":"{}","audioBuffer":"{}","lipSync":{},"trackpadSpeed":{},"gestureSpeed":{},"speedSensitivity":{},"crossPlatformShortcuts":{},"pastePcClipboard":{},"pcClipboardPaste":{},"ctrlVPastesPc":{},"autoRotate":{},"stealthDim":{},"restoreSteps":{},"deviceProfile":"{}","customWindowSize":null,"autoCheckUpdate":{},"updateChannel":"{}","language":"{}","version":"5.0.2","edition":"100% Pure Native Rust (Zero Python & Zero PowerShell)","zero_python_runtime":true,"zero_powershell_runtime":true}}"#,
+        r#"{{"isFreshFolder":false,"folderInstanceId":"{}","hasUserSettingsFile":{},"unlockPin":"{}","lastSelectedUdid":"{}","crop":{{"top":{},"bottom":{},"left":{},"right":{}}},"fitMode":"{}","theme":"{}","transport":"{}","audioOut":"{}","audioTarget":"{}","audioSinkEnabled":{},"bluetoothA2dp":{},"audioVolume":{},"pcVolume":{},"audioMuted":{},"pcMuted":{},"audioBufferPreset":"{}","audioBuffer":"{}","lipSync":{},"trackpadSpeed":{},"gestureSpeed":{},"speedSensitivity":{},"crossPlatformShortcuts":{},"pastePcClipboard":{},"pcClipboardPaste":{},"ctrlVPastesPc":{},"clipboardSyncEnabled":{},"autoRotate":{},"stealthDim":{},"restoreSteps":{},"deviceProfile":"{}","customWindowSize":null,"autoCheckUpdate":{},"updateChannel":"{}","localsendReceiverEnabled":{},"localsendQuickSave":{},"localsendReceiveDir":"{}","language":"{}","version":"5.1.0","edition":"100% Pure Native Rust (Zero Python & Zero PowerShell)","zero_python_runtime":true,"zero_powershell_runtime":true}}"#,
         escape_json_str(folder_id),
         has_file,
         escape_json_str(unlock_pin),
@@ -6547,12 +6555,16 @@ fn format_user_settings_json(st: &AppState, folder_id: &str, has_file: bool, unl
         st.paste_pc_clipboard,
         st.paste_pc_clipboard,
         st.paste_pc_clipboard,
+        st.clipboard_sync_enabled,
         st.auto_rotate,
         st.stealth_dim,
         st.restore_steps,
         escape_json_str(&st.device_profile),
         st.auto_check_update,
         escape_json_str(&st.update_channel),
+        st.localsend_receiver_enabled,
+        st.localsend_quick_save,
+        escape_json_str(&st.localsend_receive_dir),
         st.language.code()
     )
 }
@@ -6825,6 +6837,31 @@ pub fn apply_settings_json_body_to_state(raw: &str, st: &mut AppState) -> bool {
     {
         st.paste_pc_clipboard = ppc;
         touched = true;
+    }
+    if let Some(cse) = parse_bool_param(raw, "clipboardSyncEnabled") {
+        st.clipboard_sync_enabled = cse;
+        iphone_link_apple::pasteboard::set_clipboard_sync_enabled(cse);
+        touched = true;
+    }
+    if let Some(rx_en) = parse_bool_param(raw, "localsendReceiverEnabled") {
+        st.localsend_receiver_enabled = rx_en;
+        touched = true;
+    }
+    if let Some(qs) = parse_bool_param(raw, "localsendQuickSave") {
+        st.localsend_quick_save = qs;
+        touched = true;
+    }
+    // Parse `localsendReceiveDir` using `serde_json` so Windows backslashes unescape accurately
+    // instead of duplicating `\\` across restart cycles.
+    if let Ok(parsed_val) = serde_json::from_str(raw) {
+        if let Some(dir_val) = parsed_val
+            .as_object()
+            .and_then(|o| o.get("localsendReceiveDir"))
+            .and_then(|v| v.as_str())
+        {
+            st.localsend_receive_dir = dir_val.trim().to_string();
+            touched = true;
+        }
     }
     GLOBAL_AUDIO_PC_ACTIVE.store(
         (st.audio_routing == "pc" || st.audio_routing == "bluetooth") && !st.audio_muted,
@@ -9538,7 +9575,7 @@ fn build_status_payload_json(
             && !m_airplay_active
             && !AUDIO_MANUALLY_STOPPED_THIS_SESSION.load(Ordering::SeqCst)
             && !st_snap.audio_muted
-            && !st_snap.audio_routing.eq_ignore_ascii_case("device");
+            && st_snap.audio_routing.eq_ignore_ascii_case("bluetooth");
         let (pref_a_name, pref_a_model, pref_a_bt) =
             resolve_active_audio_device_target(state, None, None, None);
         let (cur_audio_dev, _) = iphone_link_audio::global_pc_audio_bridge_device_info();
@@ -9607,18 +9644,25 @@ fn build_status_payload_json(
         } else {
             0
         };
+        let cd_audio_snap = iphone_link_audio::global_coredevice_audio_stats();
+        let cd_audio_on =
+            !m_airplay_active && !stop_cooldown && cd_audio_snap.active && !cd_audio_snap.muted;
         if let Some(end_brace) = ajson.rfind('}') {
             ajson.insert_str(
                 end_brace,
                 &format!(
-                    r#","wasapi":true,"connected":{},"pcBridgeActive":{},"pcBridgeConnecting":{},"pcBridgeState":"{}","pcBridgeDetail":"{}","pcBridgeDevice":"{}","pcBridgeCandidates":"{}","airplayActive":{},"airplayAudioActive":{},"airplayAudioMuted":{},"airplayAudioCodec":{},"airplayAudioSampleRate":{},"airplayAudioDecodedPackets":{},"airplayAudioPlayedSamples":{},"airplayAudioVolume":{},"airplayAudioBufferPreset":"{}","airplayAudioLipSync":{},"airplayAudioBufferMs":{},"airplayAudioTargetMs":{},"airplayAudioDroppedPackets":{},"airplayVideoQueueDropped":{},"lip_sync_ms":0"#,
-                    m_streaming || st_snap.is_streaming || pc_bridge_on || ap_audio_on,
+                    r#","wasapi":true,"connected":{},"pcBridgeActive":{},"pcBridgeConnecting":{},"pcBridgeState":"{}","pcBridgeDetail":"{}","pcBridgeDevice":"{}","pcBridgeCandidates":"{}","coreDeviceAudioActive":{},"coreDeviceAudioMuted":{},"coreDeviceAudioPackets":{},"coreDeviceAudioBackend":"{}","airplayActive":{},"airplayAudioActive":{},"airplayAudioMuted":{},"airplayAudioCodec":{},"airplayAudioSampleRate":{},"airplayAudioDecodedPackets":{},"airplayAudioPlayedSamples":{},"airplayAudioVolume":{},"airplayAudioBufferPreset":"{}","airplayAudioLipSync":{},"airplayAudioBufferMs":{},"airplayAudioTargetMs":{},"airplayAudioDroppedPackets":{},"airplayVideoQueueDropped":{},"lip_sync_ms":0"#,
+                    m_streaming || st_snap.is_streaming || pc_bridge_on || cd_audio_on || ap_audio_on,
                     pc_bridge_on,
                     pc_bridge_conn,
                     pc_bridge_state,
                     escape_json_value(&pc_bridge_det),
                     escape_json_value(&pc_bridge_dev),
                     escape_json_value(&pc_bridge_cands),
+                    cd_audio_on,
+                    cd_audio_snap.muted,
+                    cd_audio_snap.packets_received,
+                    escape_json_value(&cd_audio_snap.backend),
                     m_airplay_active && !stop_cooldown,
                     ap_audio_on,
                     ap_audio_snap.muted,
@@ -10063,7 +10107,7 @@ fn build_status_payload_json(
   }},
   "videoPipeline": {},
   "videoPresenter": {},
-  "version": "5.0.2",
+  "version": "5.1.0",
   "edition": "100% Pure Native Rust (Zero Python & Zero PowerShell)",
   "zero_python_runtime": true,
   "zero_powershell_runtime": true{}"#,
@@ -10407,7 +10451,7 @@ pub fn handle_request(req: &HttpRequest, state: &Arc<Mutex<AppState>>, web_dir: 
                 if !sanitized.contains("status_text") {
                     sanitized = sanitized.replace(
                         r#""version": "4.0.0""#,
-                        &format!(r#""status_text": "{}", "language": "{}", "version": "5.0.2", "edition": "{}", "zero_python_runtime": true, "zero_powershell_runtime": true"#, status_text, lang_code, APP_EDITION_V5)
+                        &format!(r#""status_text": "{}", "language": "{}", "version": "5.1.0", "edition": "{}", "zero_python_runtime": true, "zero_powershell_runtime": true"#, status_text, lang_code, APP_EDITION_V5)
                     );
                 } else {
                     sanitized = sanitized
@@ -10417,7 +10461,7 @@ pub fn handle_request(req: &HttpRequest, state: &Arc<Mutex<AppState>>, web_dir: 
                         .replace(r#""language": "en""#, &format!(r#""language": "{}""#, lang_code))
                         .replace(r#""language":"id""#, &format!(r#""language":"{}""#, lang_code))
                         .replace(r#""language":"en""#, &format!(r#""language":"{}""#, lang_code))
-                        .replace(r#""version": "4.0.0""#, &format!(r#""version": "5.0.2", "edition": "{}", "zero_python_runtime": true, "zero_powershell_runtime": true"#, APP_EDITION_V5));
+                        .replace(r#""version": "4.0.0""#, &format!(r#""version": "5.1.0", "edition": "{}", "zero_python_runtime": true, "zero_powershell_runtime": true"#, APP_EDITION_V5));
                 }
 
                 let dpr_float = (GLOBAL_DEVICE_PIXEL_RATIO.load(Ordering::SeqCst) as f64) / 100.0;
@@ -10506,7 +10550,7 @@ pub fn handle_request(req: &HttpRequest, state: &Arc<Mutex<AppState>>, web_dir: 
 
                 if !sanitized.contains("webviewMetrics") {
                     let metrics_str = format!(
-                        r#","version":"5.0.2","edition":"100% Pure Native Rust (Zero Python & Zero PowerShell)","zero_python_runtime":true,"zero_powershell_runtime":true{}{}{}{},"webviewMetrics":{{"indexHtmlServed":{},"appCssServed":{},"appJsServed":{},"domReadyBeacon":{},"devicePixelRatio":{:.2},"appWidth":{},"appHeight":{},"launchpadVisible":{},"startBtnVisible":{},"startBtnText":"{}","userAgent":"{}","rafVerified":{},"activeTheme":"{}","domTheme":"{}","wireframeClean":{},"wireframeDetails":"{}","concentricTrackRadius":"{}","concentricButtonRadius":"{}","badgeBg":"{}","segmentedClean":{},"segmentedDetails":"{}","activeDeviceProfile":"{}","drawerRectWidth":{},"drawerRightOverflow":{},"displayColWidth":{},"sideDrawerWidth":{},"sideDrawerRightGap":{},"drawerScrollRightGap":{},"innerWidth":{},"stretchGlitchCount":{},"maxDisplayColWidthDuringClose":{},"unlockPinValue":"{}","updateVersionText":"{}","lastTrayAction":"{}","domLanguage":"{}","activeLangId":{},"activeLangEn":{},"drawerTitleText":"{}","domTogglesSummary":"{}","cardUpdaterExists":{},"cardUpdaterTitle":"{}","stealthActive":{},"audioPcActive":{},"startWithWindows":{},"trayMenuOpen":{},"trayDismissedCount":{}}}}}"#,
+                        r#","version":"5.1.0","edition":"100% Pure Native Rust (Zero Python & Zero PowerShell)","zero_python_runtime":true,"zero_powershell_runtime":true{}{}{}{},"webviewMetrics":{{"indexHtmlServed":{},"appCssServed":{},"appJsServed":{},"domReadyBeacon":{},"devicePixelRatio":{:.2},"appWidth":{},"appHeight":{},"launchpadVisible":{},"startBtnVisible":{},"startBtnText":"{}","userAgent":"{}","rafVerified":{},"activeTheme":"{}","domTheme":"{}","wireframeClean":{},"wireframeDetails":"{}","concentricTrackRadius":"{}","concentricButtonRadius":"{}","badgeBg":"{}","segmentedClean":{},"segmentedDetails":"{}","activeDeviceProfile":"{}","drawerRectWidth":{},"drawerRightOverflow":{},"displayColWidth":{},"sideDrawerWidth":{},"sideDrawerRightGap":{},"drawerScrollRightGap":{},"innerWidth":{},"stretchGlitchCount":{},"maxDisplayColWidthDuringClose":{},"unlockPinValue":"{}","updateVersionText":"{}","lastTrayAction":"{}","domLanguage":"{}","activeLangId":{},"activeLangEn":{},"drawerTitleText":"{}","domTogglesSummary":"{}","cardUpdaterExists":{},"cardUpdaterTitle":"{}","stealthActive":{},"audioPcActive":{},"startWithWindows":{},"trayMenuOpen":{},"trayDismissedCount":{}}}}}"#,
                         pending_click_str,
                         pending_test_str,
                         pending_tray_str,
@@ -11162,17 +11206,58 @@ pub fn handle_request(req: &HttpRequest, state: &Arc<Mutex<AppState>>, web_dir: 
         }
 
         if action == "copy" || action == "cut" {
-            let hid_steps = generate_ios_shortcut_steps(&action);
-            if let Some(ref steps) = hid_steps {
-                let _ = iphone_link_apple::hid::dispatch_physical_key_steps(steps);
-            }
-            set_active_clipboard_source(ClipboardSource::Iphone);
             let skip_ocr = parse_bool_param(&req.body, "skipOcr").unwrap_or(false);
-            if skip_ocr {
-                return HttpResponse::ok_json(&format!(
-                    r#"{{"ok":true,"native":true,"action":"{}","source":"iphone","skipOcr":true,"internal":true}}"#,
-                    escape_json_value(&action)
-                ));
+            let clip_sync = state.lock().map(|s| s.clipboard_sync_enabled).unwrap_or(true);
+            if action == "copy"
+                && !skip_ocr
+                && clip_sync
+                && iphone_link_apple::pasteboard::is_clipboard_sync_enabled()
+                && iphone_link_apple::pasteboard::current_capability()
+                    == iphone_link_apple::pasteboard::PasteboardCapability::Supported
+            {
+                let baseline_cc = iphone_link_apple::pasteboard::snapshot_baseline_change_count();
+                if let Some(ref steps) = generate_ios_shortcut_steps("copy") {
+                    let _ = iphone_link_apple::hid::dispatch_physical_key_steps(steps);
+                }
+                set_active_clipboard_source(ClipboardSource::Iphone);
+                if let Ok(Some(snap)) =
+                    iphone_link_apple::pasteboard::wait_for_ios_change_and_pull(baseline_cc, 600)
+                {
+                    if let Some(payload) = snap.payload {
+                        let written = match &payload {
+                            iphone_link_apple::pasteboard::PasteboardPayload::Text(t) => {
+                                crate::clipboard_bridge::write_text_to_win32_clipboard(0, t).is_ok()
+                            }
+                            iphone_link_apple::pasteboard::PasteboardPayload::Image { uti, bytes } => {
+                                crate::clipboard_bridge::write_image_to_win32_clipboard(
+                                    0,
+                                    bytes,
+                                    uti == iphone_link_apple::pasteboard::UTI_PNG,
+                                )
+                                .is_ok()
+                            }
+                        };
+                        if written {
+                            return HttpResponse::ok_json(&format!(
+                                r#"{{"ok":true,"native":true,"action":"copy","method":"coredevice-pasteboard","copiedToPc":true,"clipboardSource":"iphone","kind":"{}","bytes":{}}}"#,
+                                payload.kind_label(),
+                                payload.byte_len()
+                            ));
+                        }
+                    }
+                }
+            } else {
+                let hid_steps = generate_ios_shortcut_steps(&action);
+                if let Some(ref steps) = hid_steps {
+                    let _ = iphone_link_apple::hid::dispatch_physical_key_steps(steps);
+                }
+                set_active_clipboard_source(ClipboardSource::Iphone);
+                if skip_ocr {
+                    return HttpResponse::ok_json(&format!(
+                        r#"{{"ok":true,"native":true,"action":"{}","source":"iphone","skipOcr":true,"internal":true}}"#,
+                        escape_json_value(&action)
+                    ));
+                }
             }
 
             let body_str = String::from_utf8_lossy(&req.body_bytes);
@@ -11344,6 +11429,38 @@ pub fn handle_request(req: &HttpRequest, state: &Arc<Mutex<AppState>>, web_dir: 
                 ios_steps.len(),
                 phys_sent
             ));
+        }
+
+        // Rule 2.5: CoreDevice RemoteXPC Universal Clipboard fast-path when supported & enabled
+        let clip_sync = state.lock().map(|s| s.clipboard_sync_enabled).unwrap_or(true);
+        if explicit_text.is_none()
+            && paste_pc_enabled
+            && clip_sync
+            && iphone_link_apple::pasteboard::is_clipboard_sync_enabled()
+            && iphone_link_apple::pasteboard::current_capability()
+                == iphone_link_apple::pasteboard::PasteboardCapability::Supported
+        {
+            if let Ok((cb_payload, _seq)) =
+                crate::clipboard_bridge::read_win32_clipboard_payload_with_seq(0)
+            {
+                let kind = cb_payload.kind_label();
+                let bytes = cb_payload.byte_len();
+                let sha = cb_payload.content_sha256();
+                let pb_payload = cb_payload.into_pasteboard_payload();
+                if iphone_link_apple::pasteboard::ensure_pushed_before_cmd_v(
+                    pb_payload, sha, 2_500,
+                )
+                .is_ok()
+                {
+                    let ios_steps = generate_ios_shortcut_steps("paste-ios").unwrap_or_default();
+                    let phys_sent = iphone_link_apple::hid::dispatch_physical_key_steps(&ios_steps);
+                    return HttpResponse::ok_json(&format!(
+                        r#"{{"ok":true,"native":true,"status":"ok","method":"coredevice-pasteboard","action":"paste-pc","kind":"{kind}","bytes":{bytes},"steps":{},"physicalSent":{}}}"#,
+                        ios_steps.len(),
+                        phys_sent
+                    ));
+                }
+            }
         }
 
         // Rule 3: Check Win32 GetClipboardSequenceNumber() state machine
@@ -11794,17 +11911,39 @@ pub fn handle_request(req: &HttpRequest, state: &Arc<Mutex<AppState>>, web_dir: 
                 explicit_target_bt.as_deref(),
             );
 
-            let (bridge_active, bridge_connecting, bridge_detail) = if wants_pc_audio && effective_active {
-                let _ = iphone_link_audio::start_global_pc_audio_bridge_for_device(
-                    pref_name.as_deref(),
-                    pref_model.as_deref(),
-                    pref_bt.as_deref(),
-                );
-                iphone_link_audio::global_pc_audio_bridge_full_status()
-            } else {
-                iphone_link_audio::stop_global_pc_audio_bridge();
-                (false, false, "stopped".to_string())
-            };
+            let is_bt_mode = a_mode.eq_ignore_ascii_case("bluetooth");
+            let cd_should_mute = a_muted || a_mode.eq_ignore_ascii_case("device") || is_bt_mode;
+            iphone_link_audio::set_global_coredevice_audio_config(
+                Some(a_vol.clamp(0, 100) as u32),
+                Some(&a_preset),
+                Some(a_ls),
+                None,
+            );
+            iphone_link_audio::set_global_coredevice_audio_muted(cd_should_mute);
+            if cd_should_mute {
+                if let Some(usages) = iphone_link_audio::global_zero_double_audio_guard().on_mute_or_device_only() {
+                    let _ = iphone_link_apple::physical_stream::dispatch_zero_double_audio_usages(usages);
+                }
+            } else if let Some(usages) = iphone_link_audio::global_zero_double_audio_guard().on_unmute_while_active() {
+                let _ = iphone_link_apple::physical_stream::dispatch_zero_double_audio_usages(usages);
+            }
+
+            let (bridge_active, bridge_connecting, bridge_detail) =
+                if wants_pc_audio && effective_active && is_bt_mode {
+                    let _ = iphone_link_audio::start_global_pc_audio_bridge_for_device(
+                        pref_name.as_deref(),
+                        pref_model.as_deref(),
+                        pref_bt.as_deref(),
+                    );
+                    iphone_link_audio::global_pc_audio_bridge_full_status()
+                } else {
+                    if iphone_link_audio::is_global_pc_audio_bridge_active()
+                        || iphone_link_audio::is_global_pc_audio_bridge_connecting()
+                    {
+                        iphone_link_audio::stop_global_pc_audio_bridge();
+                    }
+                    (false, false, "stopped".to_string())
+                };
             let (bridge_dev, bridge_cands) =
                 iphone_link_audio::global_pc_audio_bridge_device_info();
 
@@ -12341,24 +12480,25 @@ pub fn handle_request(req: &HttpRequest, state: &Arc<Mutex<AppState>>, web_dir: 
                 let next_pc = !GLOBAL_AUDIO_PC_ACTIVE.load(Ordering::SeqCst);
                 GLOBAL_AUDIO_PC_ACTIVE.store(next_pc, Ordering::SeqCst);
                 AUDIO_MANUALLY_STOPPED_THIS_SESSION.store(!next_pc, Ordering::SeqCst);
-                let is_streaming_now = {
+                iphone_link_apple::mirror::set_coredevice_pc_audio_preferred(next_pc);
+                iphone_link_audio::set_global_coredevice_audio_muted(!next_pc);
+                if next_pc {
+                    if let Some(usages) = iphone_link_audio::global_zero_double_audio_guard().on_unmute_while_active() {
+                        let _ = iphone_link_apple::physical_stream::dispatch_zero_double_audio_usages(usages);
+                    }
+                } else if let Some(usages) = iphone_link_audio::global_zero_double_audio_guard().on_mute_or_device_only() {
+                    let _ = iphone_link_apple::physical_stream::dispatch_zero_double_audio_usages(usages);
+                }
+                {
                     let mut st = state.lock().unwrap();
                     st.audio_routing = if next_pc { "pc".to_string() } else { "device".to_string() };
                     st.bluetooth_a2dp = false;
                     st.audio_muted = !next_pc;
                     save_user_settings_to_disk(&st);
-                    st.is_streaming
-                        || iphone_link_apple::mirror::global_screen_status_json()
-                            .contains(r#""phase":"running""#)
-                };
-                if next_pc && is_streaming_now {
-                    let (pn, pm, pb) = resolve_active_audio_device_target(state, None, None, None);
-                    let _ = iphone_link_audio::start_global_pc_audio_bridge_for_device(
-                        pn.as_deref(),
-                        pm.as_deref(),
-                        pb.as_deref(),
-                    );
-                } else if !next_pc {
+                }
+                if iphone_link_audio::is_global_pc_audio_bridge_active()
+                    || iphone_link_audio::is_global_pc_audio_bridge_connecting()
+                {
                     iphone_link_audio::stop_global_pc_audio_bridge();
                 }
                 if let Ok(mut g) = GLOBAL_PENDING_TRAY_ACTION.lock() {
@@ -13339,13 +13479,16 @@ pub fn handle_request(req: &HttpRequest, state: &Arc<Mutex<AppState>>, web_dir: 
             };
             if wants_pc {
                 GLOBAL_AUDIO_PC_ACTIVE.store(true, Ordering::SeqCst);
-                let (pref_name, pref_model, pref_bt) =
-                    resolve_active_audio_device_target(st_arc, explicit_udid, None, None);
-                let _ = iphone_link_audio::start_global_pc_audio_bridge_nonblocking_for_device(
-                    pref_name.as_deref(),
-                    pref_model.as_deref(),
-                    pref_bt.as_deref(),
-                );
+                let is_bt_mode = a_mode.trim().eq_ignore_ascii_case("bluetooth");
+                if is_bt_mode {
+                    let (pref_name, pref_model, pref_bt) =
+                        resolve_active_audio_device_target(st_arc, explicit_udid, None, None);
+                    let _ = iphone_link_audio::start_global_pc_audio_bridge_nonblocking_for_device(
+                        pref_name.as_deref(),
+                        pref_model.as_deref(),
+                        pref_bt.as_deref(),
+                    );
+                }
                 let _ = iphone_link_apple::mirror::global_configure_audio(
                     Some(&a_mode),
                     Some(a_vol),
@@ -13358,8 +13501,12 @@ pub fn handle_request(req: &HttpRequest, state: &Arc<Mutex<AppState>>, web_dir: 
         };
 
     let auto_stop_pc_audio_on_mirror_end = |st_arc: &Arc<Mutex<AppState>>| {
-        // Tear down WinRT AudioPlaybackConnection::Close() + WASAPI immediately so audio returns
-        // to the iPhone speaker without mutating the user's saved `audio_routing` preference!
+        // Tear down CoreDevice WASAPI audio + explicit WinRT BT A2DP bridge immediately on mirror stop
+        // without mutating the user's saved `audio_routing` preference!
+        if let Some(usages) = iphone_link_audio::global_zero_double_audio_guard().on_stream_stop() {
+            let _ = iphone_link_apple::physical_stream::dispatch_zero_double_audio_usages(usages);
+        }
+        iphone_link_audio::stop_global_coredevice_audio_player();
         iphone_link_audio::stop_global_pc_audio_bridge();
         let (a_mode, a_vol, a_muted, a_preset, a_ls) = {
             let st = st_arc.lock().unwrap();
@@ -14477,10 +14624,10 @@ fn transform_mirror_html(raw: &str) -> String {
 
 fn build_index_html_template_parts(raw: &str) -> (String, String) {
     let mut html = raw
-        .replace("iPhone Link v4.0.0", "iPhone Link v5.0.2")
-        .replace("iPhone Link v3.0.0", "iPhone Link v5.0.2")
-        .replace("iPhone Link v4.0", "iPhone Link v5.0")
-        .replace("iPhone Link v3.0", "iPhone Link v5.0");
+        .replace("iPhone Link v4.0.0", "iPhone Link v5.1.0")
+        .replace("iPhone Link v3.0.0", "iPhone Link v5.1.0")
+        .replace("iPhone Link v4.0", "iPhone Link v5.1")
+        .replace("iPhone Link v3.0", "iPhone Link v5.1");
     if !html.contains("tahap222-theme-contrast") {
         html = html.replace(
             "</head>",
@@ -15457,7 +15604,7 @@ mod tests {
         let resp_status = handle_request(&req_status, &state, Path::new("web"));
         assert_eq!(resp_status.status_code, 200);
         let body_str = String::from_utf8_lossy(&resp_status.body);
-        assert!(body_str.contains(r#""version": "5.0.2""#));
+        assert!(body_str.contains(r#""version": "5.1.0""#));
         assert!(body_str.contains(r#""zero_python_runtime": true"#));
         assert!(body_str.contains(r#""zero_powershell_runtime": true"#));
         assert!(body_str.contains("devicePixelRatio"));
@@ -15585,7 +15732,7 @@ mod tests {
         assert!(V4_BRIDGE_JS.contains("persistUnlockPinDual"));
         assert!(V4_BRIDGE_JS.contains("guardPinInputAgainstAccidentalWipe"));
         assert!(V4_BRIDGE_JS.contains("handlePendingTrayAction"));
-        assert!(V4_BRIDGE_JS.contains("iPhone Link v5.0.2"));
+        assert!(V4_BRIDGE_JS.contains("iPhone Link v5.1.0"));
 
         // 2. Deterministic folderInstanceId & disk save/load/wipe roundtrip
         let tmp_dir = env::temp_dir().join("iphone_link_tahap183_test");
@@ -15938,12 +16085,12 @@ mod tests {
         assert_eq!(resp_status.status_code, 200);
         assert!(elapsed_ms < 50.0, "status took too long: {elapsed_ms} ms");
         let status_json = String::from_utf8_lossy(&resp_status.body);
-        assert!(status_json.contains(r#""currentVersion":"5.0.2""#));
-        assert!(status_json.contains(r#""latestVersion":"5.0.2""#));
+        assert!(status_json.contains(r#""currentVersion":"5.1.0""#));
+        assert!(status_json.contains(r#""latestVersion":"5.1.0""#));
         assert!(status_json.contains(r#""updateAvailable":false"#));
         assert!(status_json.contains(r#""user_settings.json""#));
 
-        // 2. Simulate cache rejecting stale v4.0.0 & accepting v5.0.3
+        // 2. Simulate cache rejecting stale v4.0.0 & accepting v5.1.1
         {
             let mut st = state.lock().unwrap();
             st.updater.apply_worker_payload(
@@ -15951,14 +16098,14 @@ mod tests {
                 "stable",
             );
             assert!(!st.updater.update_available);
-            assert_eq!(st.updater.latest_version, "5.0.2");
+            assert_eq!(st.updater.latest_version, "5.1.0");
 
             st.updater.apply_worker_payload(
-                r#"{"status":"update_available","latestVersion":"5.0.3","updateAvailable":true,"downloadUrl":"https://example.com/v5.0.3.zip","channel":"beta"}"#,
+                r#"{"status":"update_available","latestVersion":"5.1.1","updateAvailable":true,"downloadUrl":"https://example.com/v5.1.1.zip","channel":"beta"}"#,
                 "beta",
             );
             assert!(st.updater.update_available);
-            assert_eq!(st.updater.latest_version, "5.0.3");
+            assert_eq!(st.updater.latest_version, "5.1.1");
         }
 
         // 3. POST /api/update/check gracefully handles worker absent/offline without throwing HTTP error
@@ -15973,7 +16120,7 @@ mod tests {
         assert_eq!(resp_chk.status_code, 200);
         let chk_json = String::from_utf8_lossy(&resp_chk.body);
         assert!(chk_json.contains(r#""ok":true"#));
-        assert!(chk_json.contains(r#""currentVersion":"5.0.2""#));
+        assert!(chk_json.contains(r#""currentVersion":"5.1.0""#));
         assert!(chk_json.contains(r#""channel":"beta""#));
     }
 
@@ -17847,12 +17994,12 @@ mod tests {
         let resp_root = handle_request(&req_root, &state, Path::new("Z:\\nonexistent\\web"));
         assert_eq!(resp_root.status_code, 200);
         let html = String::from_utf8_lossy(&resp_root.body);
-        assert!(html.contains("iPhone Link v5.0.2"), "HTML updater card missing v5.0.2 branding");
-        assert!(html.contains("iPhone Link v5.0"), "HTML footer credit missing v5.0 branding");
+        assert!(html.contains("iPhone Link v5.1.0"), "HTML updater card missing v5.1.0 branding");
+        assert!(html.contains("iPhone Link v5.1"), "HTML footer credit missing v5.1 branding");
         assert!(!html.contains("iPhone Link v4.0"), "HTML still contains stale v4.0 branding");
         assert!(!html.contains("iPhone Link v3.0"), "HTML still contains stale v3.0 branding");
 
-        // 2. /v4_bridge.js reports v5.0.2 & v5.0
+        // 2. /v4_bridge.js reports v5.1.0 & v5.1
         let resp_js = handle_request(
             &HttpRequest {
                 method: "GET".to_string(),
@@ -17866,10 +18013,10 @@ mod tests {
             Path::new("web"),
         );
         let js = String::from_utf8_lossy(&resp_js.body);
-        assert!(js.contains("iPhone Link v5.0.2"));
-        assert!(js.contains("iPhone Link v5.0"));
+        assert!(js.contains("iPhone Link v5.1.0"));
+        assert!(js.contains("iPhone Link v5.1"));
 
-        // 3. GET /api/status & GET /api/settings report Pure Native Rust Zero Python / Zero PowerShell v5.0.2
+        // 3. GET /api/status & GET /api/settings report Pure Native Rust Zero Python / Zero PowerShell v5.1.0
         let resp_st = handle_request(
             &HttpRequest {
                 method: "GET".to_string(),
@@ -17884,7 +18031,7 @@ mod tests {
         );
         let st_json = String::from_utf8_lossy(&resp_st.body);
         assert!(st_json.trim_end().ends_with('}'), "status JSON must end cleanly with }}: {st_json}");
-        assert!(st_json.contains(r#""version": "5.0.2""#), "got {st_json}");
+        assert!(st_json.contains(r#""version": "5.1.0""#), "got {st_json}");
         assert!(st_json.contains(APP_EDITION_V5), "got {st_json}");
         assert!(st_json.contains(r#""zero_python_runtime": true"#), "got {st_json}");
         assert!(st_json.contains(r#""zero_powershell_runtime": true"#), "got {st_json}");
@@ -17902,7 +18049,7 @@ mod tests {
             Path::new("web"),
         );
         let cfg_json = String::from_utf8_lossy(&resp_cfg.body);
-        assert!(cfg_json.contains(r#""version":"5.0.2""#), "got {cfg_json}");
+        assert!(cfg_json.contains(r#""version":"5.1.0""#), "got {cfg_json}");
         assert!(cfg_json.contains(r#""zero_python_runtime":true"#), "got {cfg_json}");
         assert!(cfg_json.contains(r#""zero_powershell_runtime":true"#), "got {cfg_json}");
     }
@@ -17910,25 +18057,26 @@ mod tests {
     #[test]
     fn test_tahap236_updater_v5_downgrade_protection_and_protected_configs() {
         let _guard = TEST_SERIAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
-        assert_eq!(crate::updater::CURRENT_VERSION, "5.0.2");
-        assert!(!crate::updater::is_newer_version("5.0.2", "4.0.0"));
-        assert!(!crate::updater::is_newer_version("5.0.2", "3.0.0"));
-        assert!(!crate::updater::is_newer_version("5.0.2", "5.0.0"));
-        assert!(!crate::updater::is_newer_version("5.0.2", "5.0.1"));
-        assert!(!crate::updater::is_newer_version("5.0.2", "5.0.2"));
-        assert!(crate::updater::is_newer_version("5.0.2", "5.0.3"));
+        assert_eq!(crate::updater::CURRENT_VERSION, "5.1.0");
+        assert!(!crate::updater::is_newer_version("5.1.0", "4.0.0"));
+        assert!(!crate::updater::is_newer_version("5.1.0", "3.0.0"));
+        assert!(!crate::updater::is_newer_version("5.1.0", "5.0.0"));
+        assert!(!crate::updater::is_newer_version("5.1.0", "5.0.1"));
+        assert!(!crate::updater::is_newer_version("5.1.0", "5.0.2"));
+        assert!(!crate::updater::is_newer_version("5.1.0", "5.1.0"));
+        assert!(crate::updater::is_newer_version("5.1.0", "5.1.1"));
         assert!(crate::updater::is_protected_config_file("user_settings.json"));
         assert!(crate::updater::is_protected_config_file("wifi_state.json"));
         assert!(crate::updater::is_protected_config_file("typed_history.json"));
 
         let mut cache = UpdateStateCache::default();
-        assert_eq!(cache.current_version, "5.0.2");
+        assert_eq!(cache.current_version, "5.1.0");
         cache.apply_worker_payload(
             r#"{"status":"update_available","latestVersion":"4.0.0","updateAvailable":true,"channel":"stable"}"#,
             "stable",
         );
         assert!(!cache.update_available);
-        assert_eq!(cache.latest_version, "5.0.2");
+        assert_eq!(cache.latest_version, "5.1.0");
     }
 
     #[test]
@@ -18022,7 +18170,29 @@ mod tests {
             body_bytes: body.as_bytes().to_vec(),
         };
 
-        // 1. POST /api/screen (honestGate=false) with default audio_routing="pc" MUST auto-start PC audio bridge
+        // 1. POST /api/screen (honestGate=false) with default Zero-BT audio_routing="pc" configures
+        // CoreDevice audioOut="pc" + streaming=true WITHOUT forcing WinRT Bluetooth A2DP bridge!
+        let r_start_pc = handle_request(
+            &req_with("POST", "/api/screen", r#"{"transport":"usb","honestGate":false}"#),
+            &state,
+            Path::new("web"),
+        );
+        assert_eq!(r_start_pc.status_code, 200);
+        let aud_pc = String::from_utf8_lossy(
+            &handle_request(&req_with("GET", "/api/audio", ""), &state, Path::new("web")).body,
+        )
+        .to_string();
+        assert!(
+            aud_pc.contains(r#""audioOut":"pc""#)
+                && aud_pc.contains(r#""streaming":true"#)
+                && aud_pc.contains(r#""pcBridgeActive":false"#)
+                && !aud_pc.contains(r#""pcBridgeConnecting":true"#),
+            "Zero-BT mode 'pc' must configure CoreDevice audio without launching BT A2DP: {aud_pc}"
+        );
+        let _ = handle_request(&req_with("POST", "/api/screen/stop", "{}"), &state, Path::new("web"));
+
+        // 2. Explicit audio_routing="bluetooth" fallback auto-starts WinRT BT bridge on POST /api/screen
+        state.lock().unwrap().audio_routing = "bluetooth".to_string();
         let r_start = handle_request(
             &req_with("POST", "/api/screen", r#"{"transport":"usb","honestGate":false}"#),
             &state,
@@ -18036,9 +18206,9 @@ mod tests {
         assert!(
             aud_initial.contains(r#""pcBridgeActive":true"#)
                 || aud_initial.contains(r#""pcBridgeConnecting":true"#),
-            "PC audio bridge must auto-start (active or connecting) on POST /api/screen: {aud_initial}"
+            "Explicit bluetooth fallback must auto-start BT bridge on POST /api/screen: {aud_initial}"
         );
-        // Poll up to 9.0s for background STA worker (WinRT A2DP multi-candidate fallback / WASAPI) to finish opening
+        // Poll up to 9.0s for background STA worker (WinRT A2DP / WASAPI loopback) to finish opening
         let poll_deadline = std::time::Instant::now() + Duration::from_secs(9);
         let mut became_active = iphone_link_audio::is_global_pc_audio_bridge_active();
         while !became_active && std::time::Instant::now() < poll_deadline {
@@ -18051,10 +18221,10 @@ mod tests {
         .to_string();
         assert!(
             became_active && aud_running.contains(r#""pcBridgeActive":true"#),
-            "PC audio bridge must reach pcBridgeActive=true after POST /api/screen: {aud_running}"
+            "Explicit bluetooth fallback must reach pcBridgeActive=true: {aud_running}"
         );
 
-        // 2. POST /api/screen/stop MUST immediately stop PC audio bridge while keeping saved audio_routing="pc"
+        // 3. POST /api/screen/stop MUST immediately stop BT bridge while keeping saved routing="bluetooth"
         let r_stop = handle_request(
             &req_with("POST", "/api/screen/stop", "{}"),
             &state,
@@ -18065,9 +18235,9 @@ mod tests {
             !iphone_link_audio::is_global_pc_audio_bridge_active(),
             "PC audio bridge must auto-stop on POST /api/screen/stop"
         );
-        assert_eq!(state.lock().unwrap().audio_routing, "pc");
+        assert_eq!(state.lock().unwrap().audio_routing, "bluetooth");
 
-        // 3. DELETE /api/screen also stops PC audio bridge cleanly
+        // 4. DELETE /api/screen also stops BT bridge cleanly
         let _ = handle_request(
             &req_with("POST", "/api/screen", r#"{"transport":"usb","honestGate":false}"#),
             &state,
@@ -19159,9 +19329,10 @@ mod tests {
         let b_aud = String::from_utf8_lossy(&r_aud.body).to_string();
         assert!(
             b_aud.contains(r#""audioOut":"pc""#)
-                && (b_aud.contains(r#""pcBridgeActive":true"#)
-                    || b_aud.contains(r#""pcBridgeConnecting":true"#)),
-            "Fresh-install Wi-Fi start must auto-launch PC audio bridge: {b_aud}"
+                && b_aud.contains(r#""streaming":true"#)
+                && b_aud.contains(r#""pcBridgeActive":false"#)
+                && !b_aud.contains(r#""pcBridgeConnecting":true"#),
+            "Fresh-install Wi-Fi start uses Zero-BT CoreDevice PC audio without launching BT A2DP: {b_aud}"
         );
 
         // While streaming (zero_poll_active=true), /api/status must STILL preserve model, IP, wifiOnline=true!
@@ -20814,5 +20985,130 @@ mod tests {
             "Expected usb_preflight milestone in diag_log: {logs}"
         );
         iphone_link_apple::mirror::global_reset_mirror_runtime_for_test();
+    }
+
+    #[test]
+    fn test_tahap303_user_settings_persists_receive_dir_backslashes_and_receiver_toggles() {
+        let _guard = TEST_SERIAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp_dir = std::env::temp_dir().join(format!("ipl_t303_settings_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let settings_file = tmp_dir.join("user_settings.json");
+
+        // Fresh AppState defaults: receiver enabled = true, quick_save = false, dir = ""
+        let mut st = AppState::default();
+        assert!(st.localsend_receiver_enabled);
+        assert!(!st.localsend_quick_save);
+        assert!(st.localsend_receive_dir.is_empty());
+
+        let win_folder = ["D", r":\", "Media", r"\", "iPhone Link", r"\", "Sub Folder"].concat();
+        let mut patch_map = serde_json::Map::new();
+        patch_map.insert("localsendReceiverEnabled".to_string(), serde_json::Value::Bool(false));
+        patch_map.insert("localsendQuickSave".to_string(), serde_json::Value::Bool(true));
+        patch_map.insert(
+            "localsendReceiveDir".to_string(),
+            serde_json::Value::String(win_folder.clone()),
+        );
+        let patch_json = serde_json::to_string(&serde_json::Value::Object(patch_map)).unwrap();
+        assert!(apply_settings_json_body_to_state(&patch_json, &mut st));
+
+        save_user_settings_to_path(&settings_file, &st, "").unwrap();
+
+        // Reload twice across consecutive save/load cycles -> backslashes must remain 100% identical
+        let mut st_reload_1 = AppState::default();
+        let _ = load_user_settings_from_path(&settings_file, &mut st_reload_1);
+        assert!(!st_reload_1.localsend_receiver_enabled);
+        assert!(st_reload_1.localsend_quick_save);
+        assert_eq!(st_reload_1.localsend_receive_dir, win_folder);
+
+        save_user_settings_to_path(&settings_file, &st_reload_1, "").unwrap();
+        let mut st_reload_2 = AppState::default();
+        let _ = load_user_settings_from_path(&settings_file, &mut st_reload_2);
+        assert_eq!(
+            st_reload_2.localsend_receive_dir,
+            win_folder,
+            "Windows backslashes must never double across save/load cycles"
+        );
+        assert!(!st_reload_2.localsend_receiver_enabled);
+        assert!(st_reload_2.localsend_quick_save);
+
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_tahap304_user_settings_persists_clipboard_sync_enabled_flag() {
+        let _guard = TEST_SERIAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let tmp_dir = std::env::temp_dir().join(format!("ipl_t304_clip_sync_{}", std::process::id()));
+        let _ = fs::remove_dir_all(&tmp_dir);
+        fs::create_dir_all(&tmp_dir).unwrap();
+        let settings_file = tmp_dir.join("user_settings.json");
+
+        let mut st = AppState::default();
+        assert!(st.clipboard_sync_enabled);
+        let serialized_default = format_user_settings_json(&st, "fid", false, "");
+        assert!(serialized_default.contains(r#""clipboardSyncEnabled":true"#));
+
+        assert!(apply_settings_json_body_to_state(
+            r#"{"clipboardSyncEnabled":false}"#,
+            &mut st
+        ));
+        assert!(!st.clipboard_sync_enabled);
+        save_user_settings_to_path(&settings_file, &st, "").unwrap();
+
+        let mut st_reloaded = AppState::default();
+        let _ = load_user_settings_from_path(&settings_file, &mut st_reloaded);
+        assert!(!st_reloaded.clipboard_sync_enabled);
+
+        assert!(apply_settings_json_body_to_state(
+            r#"{"clipboardSyncEnabled":true}"#,
+            &mut st_reloaded
+        ));
+        assert!(st_reloaded.clipboard_sync_enabled);
+        iphone_link_apple::pasteboard::set_clipboard_sync_enabled(true);
+        let _ = fs::remove_dir_all(&tmp_dir);
+    }
+
+    #[test]
+    fn test_tahap304_ctrl_v_fallback_to_hid_typing_when_pasteboard_unsupported() {
+        let _guard = TEST_SERIAL_LOCK.lock().unwrap_or_else(|e| e.into_inner());
+        let _hid_guard = iphone_link_apple::hid::HID_TEST_SERIAL_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let _ocr_guard = crate::ocr_engine::CRATE_GLOBAL_TEST_LOCK
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+
+        let prev_clip = read_win32_clipboard();
+        iphone_link_apple::pasteboard::set_test_capability_override(
+            iphone_link_apple::pasteboard::PasteboardCapability::Unsupported,
+        );
+        iphone_link_apple::hid::reset_hid_runtime_state();
+        iphone_link_apple::hid::clear_typed_lines_buffer();
+        let _ = write_win32_clipboard("FALLBACK_HID_TEXT_304");
+        set_active_clipboard_source(ClipboardSource::Pc);
+
+        let state = Arc::new(Mutex::new(AppState::default()));
+        let req = HttpRequest {
+            method: "POST".to_string(),
+            path: "/api/keyboard/paste".to_string(),
+            query: String::new(),
+            headers: HashMap::new(),
+            body: "{}".to_string(),
+            body_bytes: b"{}".to_vec(),
+        };
+        let resp = handle_request(&req, &state, Path::new("web"));
+        let body = String::from_utf8_lossy(&resp.body).to_string();
+        assert!(
+            body.contains(r#""method":"typed""#) && body.contains(r#""action":"paste-pc""#),
+            "Unsupported pasteboardservice must fall back cleanly to HID typing, got {body}"
+        );
+
+        iphone_link_apple::pasteboard::set_test_capability_override(
+            iphone_link_apple::pasteboard::PasteboardCapability::Idle,
+        );
+        if let Some(prev) = prev_clip {
+            let _ = write_win32_clipboard(&prev);
+        }
+        set_active_clipboard_source(ClipboardSource::Pc);
     }
 }

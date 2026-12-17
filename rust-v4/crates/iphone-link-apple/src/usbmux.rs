@@ -8,6 +8,22 @@ use crate::models::{resolve_apple_model, series_name_from_udid};
 
 pub const USBMUX_DEFAULT_PORT: u16 = 27015;
 pub const USBMUX_HEADER_SIZE: usize = 16;
+pub const MAX_USBMUX_PAYLOAD_LEN: usize = 4 * 1024 * 1024;
+
+/// Validates incoming usbmuxd frame length against header minimum (`16 B`) and `4 MiB` DoS cap.
+pub fn validate_usbmux_frame_len(total_len: u32) -> Result<usize, String> {
+    if total_len < USBMUX_HEADER_SIZE as u32 {
+        return Err(format!("usbmux frame length {total_len} smaller than header"));
+    }
+    let payload_len = (total_len as usize) - USBMUX_HEADER_SIZE;
+    if payload_len > MAX_USBMUX_PAYLOAD_LEN {
+        return Err(format!(
+            "usbmux payload length {payload_len} exceeds {} byte cap",
+            MAX_USBMUX_PAYLOAD_LEN
+        ));
+    }
+    Ok(payload_len)
+}
 pub const USBMUX_PROTO_PLIST: u32 = 8;
 pub const USBMUX_VERSION_1: u32 = 1;
 
@@ -128,11 +144,9 @@ pub fn list_connected_usb_devices(timeout: Duration) -> Result<Vec<ConnectedAppl
     }
 
     let (total_len, _, _, _) = parse_usbmux_header(&header);
-    if total_len < USBMUX_HEADER_SIZE as u32 {
+    let Ok(payload_len) = validate_usbmux_frame_len(total_len) else {
         return Ok(Vec::new());
-    }
-
-    let payload_len = (total_len as usize) - USBMUX_HEADER_SIZE;
+    };
     let mut payload = vec![0u8; payload_len];
     if stream.read_exact(&mut payload).is_err() {
         return Ok(Vec::new());
@@ -214,5 +228,15 @@ mod tests {
         let elapsed = start.elapsed();
         assert!(res.is_ok());
         assert!(elapsed < Duration::from_millis(400));
+    }
+
+    #[test]
+    fn test_tahap299_usbmux_4mib_payload_cap_rejects_oversized() {
+        assert!(validate_usbmux_frame_len(15).is_err());
+        assert_eq!(validate_usbmux_frame_len(16).unwrap(), 0);
+        let max_total = (USBMUX_HEADER_SIZE + MAX_USBMUX_PAYLOAD_LEN) as u32;
+        assert_eq!(validate_usbmux_frame_len(max_total).unwrap(), MAX_USBMUX_PAYLOAD_LEN);
+        assert!(validate_usbmux_frame_len(max_total + 1).is_err());
+        assert!(validate_usbmux_frame_len(u32::MAX).is_err());
     }
 }

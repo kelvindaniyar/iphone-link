@@ -11,8 +11,8 @@ use std::time::{SystemTime, UNIX_EPOCH};
 /// Canonical public GitHub repository URL (single source of truth for runtime API derivation).
 pub const PUBLIC_GITHUB_REPO_URL: &str = "https://github.com/kelvindaniyar/iphone-link";
 
-/// Current desktop application semantic version synchronized with iPhone Link v5.0.2.
-pub const CURRENT_VERSION: &str = "5.0.2";
+/// Current desktop application semantic version synchronized with iPhone Link v5.1.0.
+pub const CURRENT_VERSION: &str = "5.1.0";
 
 /// Derives the GitHub Releases REST API URL at runtime from `PUBLIC_GITHUB_REPO_URL`.
 pub fn github_releases_api_url() -> String {
@@ -972,18 +972,19 @@ mod tests {
 
     #[test]
     fn test_semver_version_comparison_v4() {
-        assert!(!is_newer_version("5.0.2", "2.0.0"));
-        assert!(!is_newer_version("5.0.2", "3.0.0"));
-        assert!(!is_newer_version("5.0.2", "v4.0.0"));
-        assert!(!is_newer_version("5.0.2", "5.0.0"));
-        assert!(!is_newer_version("5.0.2", "5.0.1"));
-        assert!(!is_newer_version("5.0.2", "5.0.2"));
-        assert!(!is_newer_version("5.0.2", "v5.0.2"));
-        assert!(!is_newer_version("5.0.2", "5.0.2-beta.1"));
-        assert!(is_newer_version("5.0.2", "5.0.3"));
-        assert!(is_newer_version("5.0.2", "v5.1.0-beta.1"));
-        assert!(is_newer_version("5.1.0-beta.1", "5.1.0-beta.2"));
-        assert!(is_newer_version("5.1.0-beta.2", "5.1.0"));
+        assert!(!is_newer_version("5.1.0", "2.0.0"));
+        assert!(!is_newer_version("5.1.0", "3.0.0"));
+        assert!(!is_newer_version("5.1.0", "v4.0.0"));
+        assert!(!is_newer_version("5.1.0", "5.0.0"));
+        assert!(!is_newer_version("5.1.0", "5.0.1"));
+        assert!(!is_newer_version("5.1.0", "5.0.2"));
+        assert!(!is_newer_version("5.1.0", "5.1.0"));
+        assert!(!is_newer_version("5.1.0", "v5.1.0"));
+        assert!(!is_newer_version("5.1.0", "5.1.0-beta.1"));
+        assert!(is_newer_version("5.1.0", "5.1.1"));
+        assert!(is_newer_version("5.1.0", "v5.2.0-beta.1"));
+        assert!(is_newer_version("5.2.0-beta.1", "5.2.0-beta.2"));
+        assert!(is_newer_version("5.2.0-beta.2", "5.2.0"));
     }
 
     #[test]
@@ -992,22 +993,22 @@ mod tests {
         let stale_payload = r#"{"ok":true,"status":"update_available","latestVersion":"4.0.0","updateAvailable":true,"channel":"stable"}"#;
         cache.apply_worker_payload(stale_payload, "stable");
         assert!(!cache.update_available);
-        assert_eq!(cache.current_version, "5.0.2");
-        assert_eq!(cache.latest_version, "5.0.2");
+        assert_eq!(cache.current_version, "5.1.0");
+        assert_eq!(cache.latest_version, "5.1.0");
         assert_eq!(cache.status, "up_to_date");
 
-        let newer_payload = r#"{"ok":true,"status":"update_available","latestVersion":"5.0.3","updateAvailable":true,"downloadUrl":"https://example.com/v5.0.3.zip","channel":"stable"}"#;
+        let newer_payload = r#"{"ok":true,"status":"update_available","latestVersion":"5.1.1","updateAvailable":true,"downloadUrl":"https://example.com/v5.1.1.zip","channel":"stable"}"#;
         cache.apply_worker_payload(newer_payload, "stable");
         assert!(cache.update_available);
-        assert_eq!(cache.latest_version, "5.0.3");
+        assert_eq!(cache.latest_version, "5.1.1");
         assert_eq!(cache.status, "update_available");
     }
 
     #[test]
     fn test_semver_parsing_and_comparison() {
-        let v5 = Semver::parse("v5.0.2").unwrap();
+        let v5 = Semver::parse("v5.1.0").unwrap();
         let v4 = Semver::parse("v4.0.0").unwrap();
-        let v5_beta = Semver::parse("v5.0.2-beta.1").unwrap();
+        let v5_beta = Semver::parse("v5.1.0-beta.1").unwrap();
 
         assert!(v5.is_newer_than(&v4));
         assert!(v5.is_newer_than(&v5_beta));
@@ -1059,7 +1060,7 @@ mod tests {
             concat!(
                 r#"[{{"tag_name":"v5.3.0","draft":true,"prerelease":false,"html_url":"{rel}/tag/v5.3.0","body":"Draft","assets":[{{"name":"iPhone-Link-Win64-Native-Rust-v5.3.0.zip","browser_download_url":"{rel}/download/v5.3.0/iPhone-Link-Win64-Native-Rust-v5.3.0.zip"}}]}},"#,
                 r#"{{"tag_name":"v5.2.0-beta.1","draft":false,"prerelease":true,"html_url":"{rel}/tag/v5.2.0-beta.1","body":"Beta channel release","assets":[{{"name":"iPhone-Link-v5.2.0-beta.1-Setup.exe","browser_download_url":"{rel}/download/v5.2.0-beta.1/iPhone-Link-v5.2.0-beta.1-Setup.exe"}},{{"name":"iPhone-Link-Win64-Native-Rust-v5.2.0-beta.1.zip","browser_download_url":"{rel}/download/v5.2.0-beta.1/iPhone-Link-Win64-Native-Rust-v5.2.0-beta.1.zip"}}]}},"#,
-                r#"{{"tag_name":"v5.1.0","draft":false,"prerelease":false,"html_url":"{rel}/tag/v5.1.0","body":"Stable v5.1.0 release","assets":[{{"name":"iPhone-Link-v5.1.0-Setup.exe","browser_download_url":"{rel}/download/v5.1.0/iPhone-Link-v5.1.0-Setup.exe"}},{{"name":"iPhone-Link-Win64-Native-Rust-v5.1.0.zip","browser_download_url":"{rel}/download/v5.1.0/iPhone-Link-Win64-Native-Rust-v5.1.0.zip"}}]}},"#,
+                r#"{{"tag_name":"v5.1.1","draft":false,"prerelease":false,"html_url":"{rel}/tag/v5.1.1","body":"Stable v5.1.1 release","assets":[{{"name":"iPhone-Link-v5.1.1-Setup.exe","browser_download_url":"{rel}/download/v5.1.1/iPhone-Link-v5.1.1-Setup.exe"}},{{"name":"iPhone-Link-Win64-Native-Rust-v5.1.1.zip","browser_download_url":"{rel}/download/v5.1.1/iPhone-Link-Win64-Native-Rust-v5.1.1.zip"}}]}},"#,
                 r#"{{"tag_name":"v5.0.0","draft":false,"prerelease":false,"html_url":"{rel}/tag/v5.0.0","body":"Baseline v5.0.0","assets":[{{"name":"iPhone-Link-Win64-Native-Rust-v5.0.0.zip","browser_download_url":"{rel}/download/v5.0.0/iPhone-Link-Win64-Native-Rust-v5.0.0.zip"}}]}}]"#
             ),
             rel = rel_base
@@ -1085,11 +1086,11 @@ mod tests {
 
         let api_url = format!("http://127.0.0.1:{port}/repos/releases");
         let stable_res = check_github_updates_native("stable", Some(&api_url));
-        assert!(stable_res.update_available, "stable channel MUST detect v5.1.0");
-        assert_eq!(stable_res.latest_version, "5.1.0");
+        assert!(stable_res.update_available, "stable channel MUST detect v5.1.1");
+        assert_eq!(stable_res.latest_version, "5.1.1");
         assert_eq!(stable_res.status, "update_available");
         assert!(!stable_res.offline_fallback);
-        assert!(stable_res.download_url.contains("Win64-Native-Rust-v5.1.0.zip") || stable_res.download_url.contains("v5.1.0-Setup.exe"));
+        assert!(stable_res.download_url.contains("Win64-Native-Rust-v5.1.1.zip") || stable_res.download_url.contains("v5.1.1-Setup.exe"));
         assert!(is_allowed_github_release_url(&stable_res.release_url));
 
         let beta_res = check_github_updates_native("beta", Some(&api_url));
@@ -1102,7 +1103,7 @@ mod tests {
         assert_eq!(reqs.len(), 2);
         for req in reqs.iter() {
             let low = req.to_ascii_lowercase();
-            assert!(low.contains("user-agent: iphone-link/5.0.2"), "missing User-Agent header: {req}");
+            assert!(low.contains("user-agent: iphone-link/5.1.0"), "missing User-Agent header: {req}");
             assert!(low.contains("accept: application/vnd.github+json"), "missing GitHub Accept header: {req}");
         }
 

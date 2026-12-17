@@ -1,19 +1,33 @@
 //! AAC-ELD audio decoder FFI bindings for zlaac.dll, Zero Double Audio controller, and WASAPI jitter buffer.
 
 pub mod aac_decoder;
+pub mod coredevice_player;
 pub mod jitter_buffer;
 pub mod wasapi_output;
 
-pub use aac_decoder::{AacEldDecoder, SharedAacDecoder};
+pub use aac_decoder::{
+    compute_decoded_pcm_sample_count, select_default_aac_eld_cookie, AacEldDecoder,
+    SharedAacDecoder,
+};
+pub use coredevice_player::{
+    global_coredevice_audio_stats, global_zero_double_audio_guard,
+    is_global_coredevice_audio_active, push_global_coredevice_audio_au,
+    set_global_coredevice_audio_config, set_global_coredevice_audio_muted,
+    start_global_coredevice_audio_player, stop_global_coredevice_audio_player,
+    CoreDeviceAudioPlayer, CoreDeviceAudioStats, ZeroDoubleAudioGuard,
+    COREDEVICE_AUDIO_CHANNEL_CAPACITY, COREDEVICE_AUDIO_CHANNELS, COREDEVICE_AUDIO_SAMPLE_RATE,
+};
 pub use jitter_buffer::AdaptiveAudioBuffer;
 pub use wasapi_output::{
-    probe_wasapi_and_mmcss, probe_wasapi_shared_engine, MmcssProbeResult, NativeWasapiRenderer,
-    WasapiProbeReport, WasapiStreamConfig,
+    is_device_invalidated_hr, probe_wasapi_and_mmcss, probe_wasapi_shared_engine, MmcssProbeResult,
+    MmcssProAudioGuard, NativeWasapiRenderer, WasapiProbeReport, WasapiStreamConfig,
+    AUDCLNT_E_DEVICE_INVALIDATED, AUDCLNT_E_SERVICE_NOT_RUNNING,
+    AUDCLNT_STREAMFLAGS_EVENTCALLBACK,
 };
 
 use std::ffi::c_void;
 use std::os::windows::ffi::OsStrExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 
 #[link(name = "kernel32")]
 extern "system" {
@@ -28,7 +42,35 @@ pub type ZlAacClose = unsafe extern "C" fn(*mut c_void);
 pub type ZlAacVersion = unsafe extern "C" fn() -> u32;
 
 pub const DEFAULT_AAC_ELD_COOKIE: [u8; 4] = [0xF8, 0xE8, 0x50, 0x00];
+pub const COREDEVICE_AAC_ELD_COOKIE: [u8; 4] = [0xF8, 0xE6, 0x50, 0x00];
 pub const MAX_FRAMES_PER_AU: usize = 8192;
+
+/// Resolves `zlaac.dll` deterministically across portable release layout and local dev layout
+/// without panicking if the DLL is absent.
+pub fn resolve_zlaac_dll_path() -> Option<PathBuf> {
+    let mut candidates: Vec<PathBuf> = Vec::new();
+    if let Ok(exe) = std::env::current_exe() {
+        if let Some(dir) = exe.parent() {
+            candidates.push(dir.join("zlaac.dll"));
+            let mut cur = Some(dir);
+            for _ in 0..4 {
+                if let Some(anc) = cur {
+                    candidates.push(anc.join("bins").join("zlaac.dll"));
+                    candidates.push(anc.join("rust-v4").join("bins").join("zlaac.dll"));
+                    cur = anc.parent();
+                } else {
+                    break;
+                }
+            }
+        }
+    }
+    if let Ok(cwd) = std::env::current_dir() {
+        candidates.push(cwd.join("zlaac.dll"));
+        candidates.push(cwd.join("bins").join("zlaac.dll"));
+        candidates.push(cwd.join("rust-v4").join("bins").join("zlaac.dll"));
+    }
+    candidates.into_iter().find(|p| p.is_file())
+}
 
 /// Patch Apple AudioSpecificConfig cookie with frameLengthFlag bit 0x10.
 pub fn patch_aac_eld_cookie(raw: &[u8]) -> Vec<u8> {

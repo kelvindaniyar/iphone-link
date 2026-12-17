@@ -18,6 +18,23 @@ export struct DiagRow {
     ok: bool,
 }
 
+export struct LocalSendPeerItem {
+    alias: string,
+    ip: string,
+    port: int,
+    protocol: string,
+    model: string,
+    device-type: string,
+    selected: bool,
+}
+
+export struct LocalSendHistoryItem {
+    summary: string,
+    detail: string,
+    status: string,
+    time-label: string,
+}
+
 component TopIconBtn inherits Rectangle {
     in property <string> icon-name;
     in property <bool> dark-mode: true;
@@ -461,6 +478,7 @@ export component MainWindow inherits Window {
     in-out property <bool> dark-mode: true;
     in-out property <bool> lang-en: false;
     in-out property <bool> drawer-open: false;
+    in-out property <string> drawer-mode: "settings";
     in-out property <float> drawer-slide-progress: 0.0;
     in-out property <length> drawer-animated-w: 0px;
     in-out property <bool> is-landscape: false;
@@ -547,12 +565,15 @@ export component MainWindow inherits Window {
     in-out property <string> airplay-audio-telemetry: "Standby";
     in-out property <string> audio-status-banner: "Audio PC Siap (Otomatis aktif saat mirroring)";
 
-    // Card 4 & 5: Trackpad Speed, Keyboard, Clipboard, iOS 27 Shortcut Bridge
+    // Card 4 & 5: Trackpad Speed, Keyboard, Universal Clipboard
     in-out property <int> trackpad-speed: 100;         // 30..200%
     in-out property <bool> keyboard-enabled: true;
     in-out property <bool> onscreen-kb-active: false;
     in-out property <bool> cross-platform-shortcuts: true;
     in-out property <bool> paste-pc-clipboard: true;
+    in-out property <bool> clipboard-sync-enabled: true;
+    in-out property <string> clipboard-sync-state: "idle";
+    in-out property <string> clipboard-sync-status: "";
     in-out property <string> pc-lan-ip: "127.0.0.1";
     in-out property <string> shortcut-bridge-url: "http://127.0.0.1:8765/c?u=";
     in-out property <string> clipboard-feedback: "";
@@ -570,9 +591,9 @@ export component MainWindow inherits Window {
     in-out property <[DiagRow]> diagnostics: [];
     in-out property <bool> auto-check-update: true;
     in-out property <string> update-channel: "stable"; // "stable" | "beta"
-    in-out property <string> update-status-text: "iPhone Link v5.0.2 (Native Rust)";
+    in-out property <string> update-status-text: "iPhone Link v5.1.0 (Native Rust)";
     in-out property <bool> update-available: false;
-    in-out property <string> latest-version: "5.0.2";
+    in-out property <string> latest-version: "5.1.0";
     in-out property <string> update-release-url: "";
     in-out property <string> update-download-url: "";
     in-out property <string> diag-feedback-text: "";
@@ -608,6 +629,29 @@ export component MainWindow inherits Window {
     in-out property <int> fb-diag-copy-state: 0;
     in-out property <string> fb-diag-copy-text: "";
 
+    // Native Rust LocalSend Drag-and-Drop & Bidirectional Transfer Drawer state (Tahap 300 - 303)
+    in-out property <bool> localsend-visible: false;
+    in-out property <string> localsend-kind: "idle"; // idle|discovering|waiting_accept|uploading|pin_required|select_peer|incoming_offer|receiving|done|error
+    in-out property <string> localsend-title: "";
+    in-out property <string> localsend-detail: "";
+    in-out property <float> localsend-progress: 0.0;
+    in-out property <string> localsend-pin-input: "";
+    in-out property <bool> localsend-pin-editing: false;
+    in-out property <[LocalSendPeerItem]> localsend-peers: [];
+    in-out property <bool> localsend-scanning: false;
+    in-out property <string> localsend-target-alias: "";
+    in-out property <string> localsend-target-meta: "";
+    in-out property <bool> localsend-target-online: false;
+    in-out property <[LocalSendHistoryItem]> localsend-history: [];
+    in-out property <bool> localsend-receiver-enabled: true;
+    in-out property <bool> localsend-quick-save: false;
+    in-out property <string> localsend-receive-dir: "";
+    in-out property <string> localsend-receiver-status: "";
+    in-out property <string> localsend-receiver-state: "stopped"; // active|stopped|port_in_use|error
+    in-out property <bool> localsend-portable-mode: false;
+    in-out property <string> localsend-offer-title: "";
+    in-out property <string> localsend-offer-detail: "";
+
     // Computed translucent Win11 Acrylic glass palette (Dark Smoky + Light Milky Crystal)
     property <color> glass-shell: root.dark-mode ? #0C101A38 : #F4F7FC6E;
     property <color> glass-card: root.dark-mode ? #FFFFFF14 : #FFFFFF7D;
@@ -637,6 +681,7 @@ export component MainWindow inherits Window {
     callback close-window();
     callback hide-to-tray();
     callback toggle-drawer();
+    callback toggle-drawer-mode(string);
     callback cycle-rotation();
     callback toggle-landscape();
     callback toggle-audio-mute();
@@ -656,6 +701,20 @@ export component MainWindow inherits Window {
     callback nav-home();
     callback nav-recent();
     callback nav-swipe-right();
+
+    callback localsend-cancel();
+    callback localsend-dismiss();
+    callback localsend-submit-pin(string);
+    callback localsend-pin-focus-changed(bool);
+    callback localsend-select-peer(int);
+    callback localsend-rescan();
+    callback localsend-browse-files();
+    callback localsend-accept-offer();
+    callback localsend-reject-offer();
+    callback localsend-set-receiver-enabled(bool);
+    callback localsend-set-quick-save(bool);
+    callback localsend-pick-receive-dir();
+    callback localsend-open-receive-dir();
 
     callback toggle-theme();
     callback set-theme(bool);
@@ -680,6 +739,7 @@ export component MainWindow inherits Window {
     callback save-trackpad-speed();
     callback set-cross-platform-shortcuts(bool);
     callback set-paste-pc-clipboard(bool);
+    callback set-clipboard-sync-enabled(bool);
     callback paste-to-iphone();
     callback copy-ocr-text();
     callback grab-link-action();
@@ -716,11 +776,11 @@ export component MainWindow inherits Window {
         height: 100%;
 
         key-pressed(ev) => {
-            if (!root.pin-editing && (ev.modifiers.control || ev.modifiers.alt)) {
+            if (!root.pin-editing && !root.localsend-pin-editing && (ev.modifiers.control || ev.modifiers.alt)) {
                 root.key-shortcut-pressed(ev.text, ev.modifiers.control, ev.modifiers.alt, ev.modifiers.shift);
                 return accept;
             }
-            if (!root.pin-editing && root.phase == "running") {
+            if (!root.pin-editing && !root.localsend-pin-editing && root.phase == "running") {
                 root.key-shortcut-pressed(ev.text, ev.modifiers.control, ev.modifiers.alt, ev.modifiers.shift);
                 return accept;
             }
@@ -790,7 +850,7 @@ export component MainWindow inherits Window {
                             y: (parent.height - self.height) / 2;
                             height: 22px;
                             max-width: root.topbar-wide ? 220px
-                                : (root.is-streaming-or-starting ? (root.auto-rotate ? 84px : 108px) : (root.auto-rotate ? 112px : 142px));
+                                : (root.is-streaming-or-starting ? (root.auto-rotate ? 74px : 98px) : (root.auto-rotate ? 96px : 124px));
                             border-radius: 11px;
                             border-width: 1px;
                             border-color: (root.phase == "running" && root.first-frame-ready) ? #10B981AA
@@ -837,12 +897,12 @@ export component MainWindow inherits Window {
                         background: transparent;
                     }
 
-                    // Right Control Cluster (Fluent SVG icons only, 6 standby / 8 streaming, 0px collision at 346px)
+                    // Right Control Cluster (Fluent SVG icons only, 7 standby / 9 streaming, 0px collision at 346px)
                     HorizontalLayout {
                         spacing: 2px;
                         horizontal-stretch: 0;
-                        property <length> bsize: !root.topbar-wide ? (root.is-streaming-or-starting ? 21px : 23px) : (root.is-streaming-or-starting ? 24px : 25px);
-                        property <length> bicon: (!root.topbar-wide && root.is-streaming-or-starting) ? 12px : 13px;
+                        property <length> bsize: !root.topbar-wide ? (root.is-streaming-or-starting ? 20px : 22px) : (root.is-streaming-or-starting ? 24px : 25px);
+                        property <length> bicon: (!root.topbar-wide && root.is-streaming-or-starting) ? 11.5px : 13px;
 
                         if root.is-streaming-or-starting : TopIconBtn {
                             y: (parent.height - self.height) / 2;
@@ -897,20 +957,31 @@ export component MainWindow inherits Window {
                             clicked => { root.toggle-audio-mute(); }
                         }
 
+                        ls-drawer-btn := TopIconBtn {
+                            y: (parent.height - self.height) / 2;
+                            btn-size: bsize;
+                            icon-px: bicon;
+                            icon-name: "smartphone";
+                            accent-green: root.localsend-kind == "done" || root.localsend-kind == "uploading" || root.localsend-kind == "receiving" || root.localsend-kind == "incoming_offer";
+                            active: root.drawer-open && root.drawer-mode == "localsend";
+                            dark-mode: root.dark-mode;
+                            clicked => { root.toggle-drawer-mode("localsend"); }
+                        }
+
                         TopIconBtn {
                             y: (parent.height - self.height) / 2;
                             btn-size: bsize;
                             icon-px: bicon;
                             icon-name: "settings";
-                            active: root.drawer-open;
+                            active: root.drawer-open && root.drawer-mode == "settings";
                             dark-mode: root.dark-mode;
-                            clicked => { root.toggle-drawer(); }
+                            clicked => { root.toggle-drawer-mode("settings"); }
                         }
 
                         // Rotate / Dynamic 2-Layer Nested [AUTO] Capsule
                         Rectangle {
                             y: (parent.height - self.height) / 2;
-                            width: root.auto-rotate ? (!root.topbar-wide ? 58px : 64px) : bsize;
+                            width: root.auto-rotate ? (!root.topbar-wide ? 52px : 64px) : bsize;
                             height: bsize;
                             border-radius: 6px;
                             border-width: 1px;
@@ -1970,7 +2041,9 @@ export component MainWindow inherits Window {
                                 width: parent.width - 24px;
                                 height: parent.height;
                                 Text {
-                                    text: root.is-en ? "Settings & Controls" : "Pengaturan & Kontrol";
+                                    text: root.drawer-mode == "localsend"
+                                        ? (root.is-en ? "Send Files (LocalSend)" : "Kirim File (LocalSend)")
+                                        : (root.is-en ? "Settings & Controls" : "Pengaturan & Kontrol");
                                     color: root.text-primary;
                                     font-size: 13px;
                                     font-weight: 600;
@@ -1987,8 +2060,8 @@ export component MainWindow inherits Window {
                             }
                         }
 
-                        // Scrollable 8-Card Drawer Content (Animation #1: 160ms fluid scroll)
-                        drawer-flick := Flickable {
+                        // Scrollable 8-Card Settings Content (Animation #1: 160ms fluid scroll)
+                        if root.drawer-mode == "settings" : drawer-flick := Flickable {
                             vertical-stretch: 1;
                             content-width: self.width;
                             content-height: drawer-cards-col.preferred-height;
@@ -2670,7 +2743,7 @@ export component MainWindow inherits Window {
                                     }
                                 }
 
-                                // CARD 5: KEYBOARD & PINTASAN (Exact 15 Chips + URL Bridge + Exact Labels)
+                                // CARD 5: KEYBOARD & PINTASAN (Clean Apple-Style UI: Universal Clipboard + 13 Modern Chips)
                                 DrawerCard {
                                     title: root.is-en ? "KEYBOARD & SHORTCUTS" : "KEYBOARD & PINTASAN";
                                     dark-mode: root.dark-mode;
@@ -2771,49 +2844,103 @@ export component MainWindow inherits Window {
 
                                     HorizontalLayout {
                                         spacing: 6px;
-                                        ActionBtn {
-                                            horizontal-stretch: 1;
-                                            btn-height: 40px;
-                                            wrap-label: true;
-                                            label-font-px: 10.5px;
-                                            label: root.is-en ? "Paste PC Text (Alt+V)" : "Tempel Teks PC (Alt+V)";
-                                            icon-name: "paste";
-                                            fb-state: root.fb-paste-state;
-                                            fb-label: root.fb-paste-text;
-                                            dark-mode: root.dark-mode;
-                                            clicked => { root.paste-to-iphone(); }
+                                        FluentIcon {
+                                            y: 2px;
+                                            name: "copy";
+                                            icon-size: 13px;
+                                            icon-color: root.text-muted;
                                         }
-                                        ActionBtn {
+                                        Text {
+                                            text: root.is-en ? "Universal Clipboard Sync" : "Sinkronisasi Clipboard";
+                                            color: root.text-primary;
+                                            font-size: 11px;
                                             horizontal-stretch: 1;
-                                            btn-height: 40px;
-                                            wrap-label: true;
-                                            label-font-px: 10.5px;
-                                            label: root.is-en ? "Copy iPhone Text (Alt+C)" : "Salin Teks iPhone (Alt+C)";
-                                            icon-name: "copy";
-                                            fb-state: root.fb-ocr-state;
-                                            fb-label: root.fb-ocr-text;
-                                            dark-mode: root.dark-mode;
-                                            clicked => { root.copy-ocr-text(); }
+                                        }
+                                        Text {
+                                            text: "PC <-> iPhone";
+                                            color: root.text-muted;
+                                            font-size: 10px;
                                         }
                                     }
 
-                                    ActionBtn {
-                                        label: root.is-en ? "Clear Copy Cache (Alt+R)" : "Bersihkan Cache Salin (Alt+R)";
-                                        icon-name: "trash";
-                                        fb-state: root.fb-cache-state;
-                                        fb-label: root.fb-cache-text;
-                                        dark-mode: root.dark-mode;
-                                        clicked => { root.clear-ocr-cache(); }
+                                    Rectangle {
+                                        height: 30px;
+                                        border-radius: 15px;
+                                        background: root.seg-track;
+                                        HorizontalLayout {
+                                            padding: 2px;
+                                            spacing: 2px;
+                                            SegPill {
+                                                label: "ON";
+                                                font-px: 10.5px;
+                                                pill-height: 26px;
+                                                active: root.clipboard-sync-enabled;
+                                                dark-mode: root.dark-mode;
+                                                clicked => { root.set-clipboard-sync-enabled(true); }
+                                            }
+                                            SegPill {
+                                                label: "OFF";
+                                                font-px: 10.5px;
+                                                pill-height: 26px;
+                                                active: !root.clipboard-sync-enabled;
+                                                dark-mode: root.dark-mode;
+                                                clicked => { root.set-clipboard-sync-enabled(false); }
+                                            }
+                                        }
                                     }
 
-                                    ActionBtn {
-                                        label: "Grab Link (Alt+B)";
-                                        icon-name: "link";
-                                        primary: true;
-                                        fb-state: root.fb-grab-state;
-                                        fb-label: root.fb-grab-text;
-                                        dark-mode: root.dark-mode;
-                                        clicked => { root.grab-link-action(); }
+                                    if root.clipboard-sync-status != "" : Rectangle {
+                                        clip: true;
+                                        border-radius: 8px;
+                                        border-width: 1px;
+                                        border-color: root.clipboard-sync-state == "active"
+                                            ? (root.dark-mode ? #34D39944 : #05966938)
+                                            : (root.clipboard-sync-state == "error" || root.clipboard-sync-state == "unsupported"
+                                                ? (root.dark-mode ? #F59E0B50 : #D9770640)
+                                                : root.border-chrome);
+                                        background: root.clipboard-sync-state == "active"
+                                            ? (root.dark-mode ? #065F4624 : #ECFDF5B8)
+                                            : (root.clipboard-sync-state == "error" || root.clipboard-sync-state == "unsupported"
+                                                ? (root.dark-mode ? #78350F24 : #FEF3C7B8)
+                                                : root.sub-surface);
+
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            padding-top: 7px;
+                                            padding-bottom: 7px;
+                                            spacing: 8px;
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                horizontal-stretch: 0;
+
+                                                FluentIcon {
+                                                    name: root.clipboard-sync-state == "active" ? "check"
+                                                        : (root.clipboard-sync-state == "error" || root.clipboard-sync-state == "unsupported" ? "warning" : "info");
+                                                    icon-size: 12px;
+                                                    icon-color: root.clipboard-sync-state == "active"
+                                                        ? (root.dark-mode ? #34D399 : #047857)
+                                                        : (root.clipboard-sync-state == "error" || root.clipboard-sync-state == "unsupported"
+                                                            ? (root.dark-mode ? #FBBF24 : #B45309)
+                                                            : root.text-muted);
+                                                }
+                                            }
+
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                text: root.clipboard-sync-status;
+                                                color: root.clipboard-sync-state == "active"
+                                                    ? (root.dark-mode ? #6EE7B7 : #065F46)
+                                                    : (root.clipboard-sync-state == "error" || root.clipboard-sync-state == "unsupported"
+                                                        ? (root.dark-mode ? #FCD34D : #92400E)
+                                                        : root.text-muted);
+                                                font-size: 10px;
+                                                wrap: word-wrap;
+                                                vertical-alignment: center;
+                                            }
+                                        }
                                     }
 
                                     if root.clipboard-feedback != "" : Text {
@@ -2821,116 +2948,6 @@ export component MainWindow inherits Window {
                                         color: root.dark-mode ? #34D399 : #047857;
                                         font-size: 10.5px;
                                         wrap: word-wrap;
-                                    }
-
-                                    // Sub-card: iOS 27 Shortcut — URL Server PC (100% Akurat, ~5ms)
-                                    Rectangle {
-                                        border-radius: 10px;
-                                        border-width: 1px;
-                                        border-color: root.dark-mode ? #38BDF855 : #0284C744;
-                                        background: root.dark-mode ? #0E749024 : #E0F2FEB8;
-
-                                        VerticalLayout {
-                                            padding: 9px;
-                                            spacing: 6px;
-
-                                            HorizontalLayout {
-                                                spacing: 6px;
-                                                Text {
-                                                    text: root.is-en
-                                                        ? "iOS 27 Shortcut — PC Server URL (100% Accurate, ~5ms)"
-                                                        : "iOS 27 Shortcut — URL Server PC (100% Akurat, ~5ms)";
-                                                    color: root.dark-mode ? #38BDF8 : #0369A1;
-                                                    font-size: 10px;
-                                                    font-weight: 700;
-                                                    wrap: word-wrap;
-                                                    horizontal-stretch: 1;
-                                                }
-                                                TouchArea {
-                                                    width: guide-lnk.preferred-width + 4px;
-                                                    mouse-cursor: pointer;
-                                                    clicked => { root.acc-shortcut-guide-open = !root.acc-shortcut-guide-open; }
-                                                    guide-lnk := Text {
-                                                        text: root.is-en ? "Setup Guide" : "Panduan Setup";
-                                                        color: root.dark-mode ? #7DD3FC : #0284C7;
-                                                        font-size: 10px;
-                                                        font-weight: 600;
-                                                    }
-                                                }
-                                            }
-
-                                            if root.acc-shortcut-guide-open : Text {
-                                                text: root.is-en
-                                                    ? "1. Install Apple Shortcut  2. Share post/text -> iPhone Link  3. URL opens on Windows in ~5ms"
-                                                    : "1. Pasang Apple Shortcut  2. Share postingan/teks -> iPhone Link  3. Tautan langsung diterima Windows ~5ms";
-                                                color: root.text-muted;
-                                                font-size: 9.5px;
-                                                wrap: word-wrap;
-                                            }
-
-                                            HorizontalLayout {
-                                                spacing: 5px;
-                                                Rectangle {
-                                                    horizontal-stretch: 1;
-                                                    height: 27px;
-                                                    border-radius: 6px;
-                                                    border-width: 1px;
-                                                    border-color: root.dark-mode ? #FFFFFF24 : #0F172A1E;
-                                                    background: root.dark-mode ? #0C111C66 : #FFFFFFB8;
-                                                    Text {
-                                                        x: 7px;
-                                                        width: parent.width - 14px;
-                                                        height: parent.height;
-                                                        text: root.shortcut-bridge-url;
-                                                        color: root.dark-mode ? #93C5FD : #0F172A;
-                                                        font-size: 10px;
-                                                        vertical-alignment: center;
-                                                        overflow: elide;
-                                                    }
-                                                }
-                                                ActionBtn {
-                                                    width: 78px;
-                                                    btn-height: 27px;
-                                                    label: root.is-en ? "Copy URL" : "Salin URL";
-                                                    dark-mode: root.dark-mode;
-                                                    clicked => { root.copy-shortcut-url(); }
-                                                }
-                                            }
-
-                                            Text {
-                                                text: root.is-en
-                                                    ? ("USE PC IP (" + root.pc-lan-ip + ") — Do not use iPhone IP in Shortcut! Auto 100% accurate without OCR")
-                                                    : ("GUNAKAN IP PC (" + root.pc-lan-ip + ") — Jangan gunakan IP iPhone di Shortcut! Auto 100% akurat tanpa OCR");
-                                                color: root.dark-mode ? #CBD5E1 : #1E293B;
-                                                font-size: 9.5px;
-                                                font-weight: 600;
-                                                wrap: word-wrap;
-                                            }
-
-                                            HorizontalLayout {
-                                                spacing: 5px;
-                                                ActionBtn {
-                                                    horizontal-stretch: 1;
-                                                    btn-height: 40px;
-                                                    wrap-label: true;
-                                                    label-font-px: 10.5px;
-                                                    label: root.is-en ? "Get iCloud Shortcut" : "Ambil iCloud Shortcut";
-                                                    icon-name: "link";
-                                                    dark-mode: root.dark-mode;
-                                                    clicked => { root.open-icloud-shortcut(); }
-                                                }
-                                                ActionBtn {
-                                                    horizontal-stretch: 1;
-                                                    btn-height: 40px;
-                                                    wrap-label: true;
-                                                    label-font-px: 10.5px;
-                                                    label: root.is-en ? "Copy Shortcut Prompt" : "Salin Prompt Shortcut";
-                                                    icon-name: "copy";
-                                                    dark-mode: root.dark-mode;
-                                                    clicked => { root.copy-siri-prompt(); }
-                                                }
-                                            }
-                                        }
                                     }
 
                                     ActionBtn {
@@ -2942,7 +2959,7 @@ export component MainWindow inherits Window {
                                         clicked => { root.toggle-onscreen-keyboard(); }
                                     }
 
-                                    // Exact 15 Shortcut Cheat-Sheet Chips (Always Visible 2-Column Grid)
+                                    // Exact 13 Modern Shortcut Cheat-Sheet Chips (Always Visible 2-Column Grid)
                                     HorizontalLayout {
                                         spacing: 5px;
                                         ShortcutPillChip { label: "Ctrl+A (Select All)"; dark-mode: root.dark-mode; }
@@ -2951,16 +2968,6 @@ export component MainWindow inherits Window {
                                     HorizontalLayout {
                                         spacing: 5px;
                                         ShortcutPillChip { label: "Ctrl+V (iOS Paste)"; dark-mode: root.dark-mode; }
-                                        ShortcutPillChip { label: "Alt+C (Copy to PC)"; dark-mode: root.dark-mode; }
-                                    }
-                                    HorizontalLayout {
-                                        spacing: 5px;
-                                        ShortcutPillChip { label: "Alt+V (Paste PC Text)"; dark-mode: root.dark-mode; }
-                                        ShortcutPillChip { label: "Alt+R (Clear Cache)"; dark-mode: root.dark-mode; }
-                                    }
-                                    HorizontalLayout {
-                                        spacing: 5px;
-                                        ShortcutPillChip { label: "Alt+B (Grab Link)"; dark-mode: root.dark-mode; }
                                         ShortcutPillChip { label: "Ctrl+X (Cut)"; dark-mode: root.dark-mode; }
                                     }
                                     HorizontalLayout {
@@ -2981,6 +2988,11 @@ export component MainWindow inherits Window {
                                     HorizontalLayout {
                                         spacing: 5px;
                                         ShortcutPillChip { label: "Alt+M (Mute)"; dark-mode: root.dark-mode; }
+                                        ShortcutPillChip { label: "Ctrl+1 (Home)"; dark-mode: root.dark-mode; }
+                                    }
+                                    HorizontalLayout {
+                                        spacing: 5px;
+                                        ShortcutPillChip { label: "Ctrl+2 (Recent)"; dark-mode: root.dark-mode; }
                                         Rectangle { horizontal-stretch: 1; background: transparent; }
                                     }
                                 }
@@ -3268,7 +3280,7 @@ export component MainWindow inherits Window {
                                     dark-mode: root.dark-mode;
 
                                     DrawerAccordion {
-                                        title: "iPhone Link v5.0.2";
+                                        title: "iPhone Link v5.1.0";
                                         badge: root.update-available
                                             ? ((root.is-en ? "New v" : "Baru v") + root.latest-version)
                                             : (root.update-channel == "beta" ? "Beta" : (root.is-en ? "Stable" : "Stabil"));
@@ -3345,29 +3357,39 @@ export component MainWindow inherits Window {
                                         }
 
                                         if root.update-available : Rectangle {
+                                            clip: true;
                                             border-radius: 8px;
                                             border-width: 1px;
                                             border-color: #10B98166;
                                             background: #10B9811F;
-                                            height: upd-banner-row.preferred-height + 12px;
-                                            upd-banner-row := HorizontalLayout {
-                                                x: 8px;
-                                                y: 6px;
-                                                width: parent.width - 16px;
-                                                spacing: 6px;
-                                                FluentIcon {
-                                                    y: 1px;
-                                                    name: "sparkles";
-                                                    icon-size: 13px;
-                                                    icon-color: root.dark-mode ? #34D399 : #047857;
+
+                                            HorizontalLayout {
+                                                padding-left: 10px;
+                                                padding-right: 10px;
+                                                padding-top: 7px;
+                                                padding-bottom: 7px;
+                                                spacing: 8px;
+
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    horizontal-stretch: 0;
+
+                                                    FluentIcon {
+                                                        name: "sparkles";
+                                                        icon-size: 13px;
+                                                        icon-color: root.dark-mode ? #34D399 : #047857;
+                                                    }
                                                 }
+
                                                 Text {
                                                     horizontal-stretch: 1;
+                                                    min-width: 0px;
                                                     text: (root.is-en ? "Update ready: iPhone Link v" : "Pembaruan tersedia: iPhone Link v") + root.latest-version;
                                                     color: root.dark-mode ? #34D399 : #065F46;
                                                     font-size: 10.5px;
                                                     font-weight: 700;
                                                     wrap: word-wrap;
+                                                    vertical-alignment: center;
                                                 }
                                             }
                                         }
@@ -3484,30 +3506,40 @@ export component MainWindow inherits Window {
                                     }
 
                                     if root.diag-feedback-text != "" : Rectangle {
+                                        clip: true;
                                         border-radius: 8px;
                                         border-width: 1px;
                                         border-color: root.diag-feedback-ok ? #10B98166 : #F59E0B66;
                                         background: root.diag-feedback-ok ? #10B9811F : #F59E0B1F;
-                                        height: diag-fb-row.preferred-height + 12px;
-                                        diag-fb-row := HorizontalLayout {
-                                            x: 8px;
-                                            y: 6px;
-                                            width: parent.width - 16px;
-                                            spacing: 6px;
-                                            FluentIcon {
-                                                y: 1px;
-                                                name: root.diag-feedback-ok ? "check" : "warning";
-                                                icon-size: 13px;
-                                                icon-color: root.diag-feedback-ok
-                                                    ? (root.dark-mode ? #34D399 : #047857)
-                                                    : (root.dark-mode ? #FBBF24 : #B45309);
+
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            padding-top: 7px;
+                                            padding-bottom: 7px;
+                                            spacing: 8px;
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                horizontal-stretch: 0;
+
+                                                FluentIcon {
+                                                    name: root.diag-feedback-ok ? "check" : "warning";
+                                                    icon-size: 13px;
+                                                    icon-color: root.diag-feedback-ok
+                                                        ? (root.dark-mode ? #34D399 : #047857)
+                                                        : (root.dark-mode ? #FBBF24 : #B45309);
+                                                }
                                             }
+
                                             Text {
                                                 horizontal-stretch: 1;
+                                                min-width: 0px;
                                                 text: root.diag-feedback-text;
                                                 color: root.text-primary;
                                                 font-size: 10.5px;
                                                 wrap: word-wrap;
+                                                vertical-alignment: center;
                                             }
                                         }
                                     }
@@ -3635,12 +3667,12 @@ export component MainWindow inherits Window {
                                             }
                                         }
 
-                                        // Clean Creator Attribution Row: "iPhone Link v5.0.2 by Kelvin Daniyar · GPL-3.0"
+                                        // Clean Creator Attribution Row: "iPhone Link v5.1.0 by Kelvin Daniyar · GPL-3.0"
                                         HorizontalLayout {
                                             alignment: center;
                                             spacing: 0px;
                                             Text {
-                                                text: "iPhone Link v5.0.2 by ";
+                                                text: "iPhone Link v5.1.0 by ";
                                                 color: root.dark-mode ? #CBD5E1 : #0F172A;
                                                 font-size: 10.5px;
                                                 font-weight: 600;
@@ -3669,6 +3701,750 @@ export component MainWindow inherits Window {
                                         }
                                     }
                                 }
+                            }
+                        }
+
+                        // Dedicated LocalSend v2.2 Bidirectional File Transfer Panel (Tahap 300 - 303, Zero External Crates)
+                        if root.drawer-mode == "localsend" : localsend-drawer-flick := Flickable {
+                            vertical-stretch: 1;
+                            content-width: self.width;
+                            content-height: localsend-cards-col.preferred-height;
+
+                            localsend-cards-col := VerticalLayout {
+                                width: parent.width;
+                                padding-left: 12px;
+                                padding-right: 12px;
+                                padding-bottom: 18px;
+                                spacing: 10px;
+
+                                // CARD 1: PERANGKAT TUJUAN & PINDAI LAN
+                                DrawerCard {
+                                    title: root.is-en ? "TARGET DEVICE & LAN SCAN" : "PERANGKAT TUJUAN & PINDAI LAN";
+                                    dark-mode: root.dark-mode;
+
+                                    Rectangle {
+                                        clip: true;
+                                        border-radius: 10px;
+                                        border-width: 1px;
+                                        border-color: root.localsend-target-online
+                                            ? #10B98177
+                                            : (root.dark-mode ? #FFFFFF22 : #0F172A1E);
+                                        background: root.sub-surface;
+
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            padding-top: 8px;
+                                            padding-bottom: 8px;
+                                            spacing: 8px;
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                horizontal-stretch: 0;
+
+                                                Rectangle {
+                                                    width: 28px;
+                                                    height: 28px;
+                                                    border-radius: 8px;
+                                                    border-width: 1px;
+                                                    border-color: root.localsend-target-online ? #10B98188 : #38BDF866;
+                                                    background: root.localsend-target-online ? #10B98124 : #007AFF24;
+
+                                                    FluentIcon {
+                                                        x: (parent.width - self.width) / 2;
+                                                        y: (parent.height - self.height) / 2;
+                                                        name: root.localsend-target-online ? "wifi" : "smartphone";
+                                                        icon-size: 14px;
+                                                        icon-color: root.localsend-target-online
+                                                            ? (root.dark-mode ? #34D399 : #059669)
+                                                            : (root.dark-mode ? #38BDF8 : #0284C7);
+                                                    }
+                                                }
+                                            }
+
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                spacing: 2px;
+
+                                                Text {
+                                                    text: root.localsend-target-alias != ""
+                                                        ? root.localsend-target-alias
+                                                        : (root.is-en ? "LocalSend not scanned yet" : "LocalSend belum terpindai");
+                                                    color: root.text-primary;
+                                                    font-size: 12px;
+                                                    font-weight: 600;
+                                                    overflow: elide;
+                                                }
+
+                                                Text {
+                                                    text: root.localsend-scanning
+                                                        ? (root.is-en ? "Scanning Wi-Fi LAN & port 53317..." : "Memindai Wi-Fi LAN & port 53317...")
+                                                        : (root.localsend-target-meta != ""
+                                                            ? root.localsend-target-meta
+                                                            : (root.is-en ? "Open LocalSend on iPhone, then tap Rescan" : "Buka LocalSend di iPhone, lalu klik Pindai Ulang"));
+                                                    color: root.text-muted;
+                                                    font-size: 10.5px;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if root.localsend-peers.length >= 2 : VerticalLayout {
+                                        spacing: 4px;
+                                        Text {
+                                            text: root.is-en ? "Choose target device:" : "Pilih perangkat tujuan:";
+                                            color: root.text-muted;
+                                            font-size: 10.5px;
+                                            font-weight: 600;
+                                        }
+                                        for peer[idx] in root.localsend-peers : ActionBtn {
+                                            btn-height: 28px;
+                                            label-font-px: 11px;
+                                            icon-name: peer.device-type == "desktop" ? "monitor" : "smartphone";
+                                            label: (peer.model != "" ? peer.alias + " (" + peer.model + ")" : peer.alias) + " · " + peer.protocol;
+                                            active: peer.selected;
+                                            dark-mode: root.dark-mode;
+                                            clicked => { root.localsend-select-peer(idx); }
+                                        }
+                                    }
+
+                                    ActionBtn {
+                                        btn-height: 30px;
+                                        label-font-px: 11px;
+                                        icon-name: "refresh";
+                                        fb-state: root.localsend-scanning ? 1 : 0;
+                                        fb-label: root.localsend-scanning
+                                            ? (root.is-en ? "Scanning LAN..." : "Memindai LAN...")
+                                            : "";
+                                        label: root.is-en ? "Rescan LocalSend on iPhone" : "Pindai Ulang LocalSend iPhone";
+                                        dark-mode: root.dark-mode;
+                                        clicked => { root.localsend-rescan(); }
+                                    }
+                                }
+
+                                // CARD 2: DROP ZONE VISUAL & PILIH FILE NATIVE WIN32
+                                DrawerCard {
+                                    title: root.is-en ? "SEND FILES & FOLDERS" : "KIRIM FILE & FOLDER";
+                                    dark-mode: root.dark-mode;
+
+                                    Rectangle {
+                                        height: dz-col.preferred-height + 20px;
+                                        border-radius: 12px;
+                                        border-width: 1px;
+                                        border-color: root.dark-mode ? #38BDF866 : #0066CC55;
+                                        background: dz-ta.has-hover
+                                            ? (root.dark-mode ? #007AFF29 : #007AFF1A)
+                                            : (root.dark-mode ? #007AFF16 : #FFFFFF80);
+                                        animate background { duration: 150ms; easing: cubic-bezier(0.16, 1.0, 0.3, 1.0); }
+
+                                        dz-col := VerticalLayout {
+                                            x: 12px;
+                                            y: 10px;
+                                            width: parent.width - 24px;
+                                            spacing: 6px;
+
+                                            HorizontalLayout {
+                                                alignment: center;
+                                                spacing: 6px;
+                                                FluentIcon {
+                                                    y: (parent.height - self.height) / 2;
+                                                    name: "smartphone";
+                                                    icon-size: 16px;
+                                                    icon-color: root.dark-mode ? #38BDF8 : #0284C7;
+                                                }
+                                                Text {
+                                                    text: root.is-en ? "Drop files anywhere on window" : "Seret & lepas file ke jendela ini";
+                                                    color: root.text-primary;
+                                                    font-size: 12px;
+                                                    font-weight: 600;
+                                                    vertical-alignment: center;
+                                                }
+                                            }
+
+                                            Text {
+                                                text: root.is-en
+                                                    ? "Photos, HEIC, video, PDF, ZIP, or folders (up to 500 files). Click below to pick via Explorer."
+                                                    : "Foto, HEIC, video, PDF, ZIP, atau folder (maks 500 file). Klik tombol di bawah untuk memilih lewat Explorer.";
+                                                color: root.text-muted;
+                                                font-size: 10.5px;
+                                                horizontal-alignment: center;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+
+                                        dz-ta := TouchArea {
+                                            mouse-cursor: pointer;
+                                            clicked => { root.localsend-browse-files(); }
+                                        }
+                                    }
+
+                                    ActionBtn {
+                                        btn-height: 32px;
+                                        label-font-px: 11.5px;
+                                        icon-name: "save-floppy";
+                                        label: root.is-en ? "Choose Files..." : "Pilih File...";
+                                        primary: true;
+                                        dark-mode: root.dark-mode;
+                                        clicked => { root.localsend-browse-files(); }
+                                    }
+                                }
+
+                                // CARD 3: STATUS, PROGRES, INPUT PIN INLINE (401), & DIAGNOSTIK JUJUR
+                                DrawerCard {
+                                    title: root.is-en ? "TRANSFER STATUS & DIAGNOSTICS" : "STATUS & DIAGNOSTIK TRANSFER";
+                                    dark-mode: root.dark-mode;
+
+                                    if root.localsend-kind == "idle" && !root.localsend-scanning : Text {
+                                        text: root.is-en
+                                            ? "Ready to send. No PC LocalSend app installation needed."
+                                            : "Siap mengirim file ke iPhone tanpa perlu instalasi LocalSend di PC.";
+                                        color: root.text-muted;
+                                        font-size: 11px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    if root.localsend-kind != "idle" || root.localsend-scanning : Rectangle {
+                                        clip: true;
+                                        border-radius: 10px;
+                                        border-width: 1px;
+                                        border-color: root.localsend-kind == "done" ? #10B98155
+                                            : (root.localsend-kind == "error" ? #EF444466
+                                            : (root.dark-mode ? #FFFFFF1F : #0F172A1A));
+                                        background: root.sub-surface;
+
+                                        VerticalLayout {
+                                            padding: 12px;
+                                            spacing: 7px;
+
+                                            HorizontalLayout {
+                                                spacing: 8px;
+
+                                                VerticalLayout {
+                                                    alignment: center;
+                                                    horizontal-stretch: 0;
+
+                                                    Rectangle {
+                                                        width: 26px;
+                                                        height: 26px;
+                                                        border-radius: 8px;
+                                                        border-width: 1px;
+                                                        border-color: root.localsend-kind == "done" ? #10B98188
+                                                            : (root.localsend-kind == "error" ? #EF444488 : #38BDF888);
+                                                        background: root.localsend-kind == "done" ? #10B98126
+                                                            : (root.localsend-kind == "error" ? #EF444426 : #0EA5E926);
+
+                                                        FluentIcon {
+                                                            x: (parent.width - self.width) / 2;
+                                                            y: (parent.height - self.height) / 2;
+                                                            name: root.localsend-kind == "done" ? "check"
+                                                                : (root.localsend-kind == "error" ? "warning"
+                                                                : (root.localsend-kind == "pin_required" ? "lock" : "smartphone"));
+                                                            icon-size: 13px;
+                                                            icon-color: root.localsend-kind == "done" ? (root.dark-mode ? #34D399 : #059669)
+                                                                : (root.localsend-kind == "error" ? (root.dark-mode ? #FCA5A5 : #B91C1C)
+                                                                : (root.dark-mode ? #38BDF8 : #0284C7));
+                                                        }
+                                                    }
+                                                }
+
+                                                VerticalLayout {
+                                                    horizontal-stretch: 1;
+                                                    min-width: 0px;
+                                                    spacing: 3px;
+
+                                                    Text {
+                                                        text: root.localsend-title != ""
+                                                            ? root.localsend-title
+                                                            : (root.is-en ? "Preparing transfer..." : "Menyiapkan pengiriman...");
+                                                        color: root.text-primary;
+                                                        font-size: 11.5px;
+                                                        font-weight: 600;
+                                                        overflow: elide;
+                                                    }
+                                                    if root.localsend-detail != "" : Text {
+                                                        text: root.localsend-detail;
+                                                        color: root.localsend-kind == "error"
+                                                            ? (root.dark-mode ? #FECACA : #991B1B)
+                                                            : root.text-muted;
+                                                        font-size: 10.5px;
+                                                        wrap: word-wrap;
+                                                    }
+                                                }
+
+                                                if root.localsend-kind == "discovering" || root.localsend-kind == "waiting_accept" || root.localsend-kind == "uploading" || root.localsend-kind == "receiving" : VerticalLayout {
+                                                    alignment: center;
+                                                    horizontal-stretch: 0;
+
+                                                    ActionBtn {
+                                                        width: 56px;
+                                                        btn-height: 24px;
+                                                        label-font-px: 10.5px;
+                                                        label: root.is-en ? "Cancel" : "Batal";
+                                                        danger: true;
+                                                        dark-mode: root.dark-mode;
+                                                        clicked => { root.localsend-cancel(); }
+                                                    }
+                                                }
+
+                                                if root.localsend-kind == "done" || root.localsend-kind == "error" : VerticalLayout {
+                                                    alignment: center;
+                                                    horizontal-stretch: 0;
+
+                                                    TopIconBtn {
+                                                        btn-size: 24px;
+                                                        icon-px: 12px;
+                                                        icon-name: "close";
+                                                        caption-btn: true;
+                                                        dark-mode: root.dark-mode;
+                                                        clicked => { root.localsend-dismiss(); }
+                                                    }
+                                                }
+                                            }
+
+                                            if root.localsend-kind == "discovering" || root.localsend-kind == "waiting_accept" || root.localsend-kind == "uploading" || root.localsend-kind == "receiving" : Rectangle {
+                                                width: 100%;
+                                                height: 5px;
+                                                border-radius: 2.5px;
+                                                background: root.dark-mode ? #FFFFFF1F : #0F172A1A;
+                                                clip: true;
+
+                                                Rectangle {
+                                                    x: 0px;
+                                                    y: 0px;
+                                                    width: parent.width * clamp(root.localsend-progress, 0.0, 1.0);
+                                                    height: 100%;
+                                                    border-radius: 2.5px;
+                                                    background: @linear-gradient(90deg, #1B6BFF 0%, #38BDF8 100%);
+                                                    animate width { duration: 100ms; easing: ease-out; }
+                                                }
+                                            }
+
+                                            if root.localsend-kind == "pin_required" : HorizontalLayout {
+                                                spacing: 6px;
+
+                                                Rectangle {
+                                                    horizontal-stretch: 1;
+                                                    min-width: 0px;
+                                                    height: 30px;
+                                                    border-radius: 8px;
+                                                    border-width: 1px;
+                                                    border-color: ls-drawer-pin-ti.has-focus ? #0DA5F0 : (root.dark-mode ? #FFFFFF26 : #0F172A22);
+                                                    background: root.dark-mode ? #0C111C66 : #FFFFFFCC;
+
+                                                    if root.localsend-pin-input == "" : Text {
+                                                        x: 8px;
+                                                        y: 0px;
+                                                        width: parent.width - 16px;
+                                                        height: parent.height;
+                                                        text: root.is-en ? "Enter LocalSend PIN" : "Masukkan PIN LocalSend";
+                                                        color: root.text-muted;
+                                                        font-size: 11px;
+                                                        vertical-alignment: center;
+                                                    }
+
+                                                    ls-drawer-pin-ti := TextInput {
+                                                        x: 8px;
+                                                        y: 0px;
+                                                        width: parent.width - 16px;
+                                                        height: parent.height;
+                                                        text <=> root.localsend-pin-input;
+                                                        input-type: InputType.password;
+                                                        color: root.text-primary;
+                                                        font-size: 11.5px;
+                                                        vertical-alignment: center;
+                                                        changed has-focus => {
+                                                            root.localsend-pin-editing = self.has-focus;
+                                                            root.localsend-pin-focus-changed(self.has-focus);
+                                                        }
+                                                        edited => {
+                                                            root.localsend-pin-editing = true;
+                                                            root.localsend-pin-focus-changed(true);
+                                                        }
+                                                        accepted => {
+                                                            root.localsend-pin-editing = false;
+                                                            root.localsend-pin-focus-changed(false);
+                                                            root.localsend-submit-pin(root.localsend-pin-input);
+                                                        }
+                                                    }
+                                                }
+
+                                                ActionBtn {
+                                                    width: 68px;
+                                                    btn-height: 30px;
+                                                    label-font-px: 11px;
+                                                    label: root.is-en ? "Send" : "Kirim";
+                                                    primary: true;
+                                                    dark-mode: root.dark-mode;
+                                                    clicked => {
+                                                        root.localsend-pin-editing = false;
+                                                        root.localsend-pin-focus-changed(false);
+                                                        root.localsend-submit-pin(root.localsend-pin-input);
+                                                    }
+                                                }
+                                            }
+
+                                            if root.localsend-kind == "incoming_offer" : VerticalLayout {
+                                                min-width: 0px;
+                                                spacing: 6px;
+
+                                                if root.localsend-offer-title != "" : Text {
+                                                    text: root.localsend-offer-title;
+                                                    color: root.text-primary;
+                                                    font-size: 11px;
+                                                    font-weight: 600;
+                                                    wrap: word-wrap;
+                                                }
+
+                                                if root.localsend-offer-detail != "" : Text {
+                                                    text: root.localsend-offer-detail;
+                                                    color: root.text-muted;
+                                                    font-size: 10.5px;
+                                                    wrap: word-wrap;
+                                                }
+
+                                                HorizontalLayout {
+                                                    spacing: 6px;
+
+                                                    ActionBtn {
+                                                        horizontal-stretch: 1;
+                                                        btn-height: 28px;
+                                                        label-font-px: 11px;
+                                                        icon-name: "check";
+                                                        label: root.is-en ? "Accept" : "Terima";
+                                                        primary: true;
+                                                        dark-mode: root.dark-mode;
+                                                        clicked => { root.localsend-accept-offer(); }
+                                                    }
+
+                                                    ActionBtn {
+                                                        horizontal-stretch: 1;
+                                                        btn-height: 28px;
+                                                        label-font-px: 11px;
+                                                        icon-name: "close";
+                                                        label: root.is-en ? "Decline" : "Tolak";
+                                                        danger: true;
+                                                        dark-mode: root.dark-mode;
+                                                        clicked => { root.localsend-reject-offer(); }
+                                                    }
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // CARD 4: TERIMA FILE DARI IPHONE (LOCALSEND RECEIVER, QUICK SAVE, CUSTOM FOLDER)
+                                DrawerCard {
+                                    title: root.is-en ? "RECEIVE FROM IPHONE (LOCALSEND)" : "TERIMA FILE DARI IPHONE (LOCALSEND)";
+                                    dark-mode: root.dark-mode;
+
+                                    Rectangle {
+                                        height: 32px;
+                                        border-radius: 16px;
+                                        background: root.seg-track;
+                                        HorizontalLayout {
+                                            padding: 3px;
+                                            spacing: 3px;
+                                            SegPill {
+                                                label: root.is-en ? "On" : "Aktif";
+                                                icon-name: "wifi";
+                                                pill-height: 26px;
+                                                font-px: 11px;
+                                                active: root.localsend-receiver-enabled;
+                                                dark-mode: root.dark-mode;
+                                                clicked => { root.localsend-set-receiver-enabled(true); }
+                                            }
+                                            SegPill {
+                                                label: root.is-en ? "Off" : "Nonaktif";
+                                                icon-name: "close";
+                                                pill-height: 26px;
+                                                font-px: 11px;
+                                                active: !root.localsend-receiver-enabled;
+                                                dark-mode: root.dark-mode;
+                                                clicked => { root.localsend-set-receiver-enabled(false); }
+                                            }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        clip: true;
+                                        border-radius: 9px;
+                                        border-width: 1px;
+                                        border-color: root.localsend-receiver-state == "active"
+                                            ? #10B98177
+                                            : (root.localsend-receiver-state == "port_in_use"
+                                                ? #F59E0B88
+                                                : (root.localsend-receiver-state == "error"
+                                                    ? #EF444466
+                                                    : (root.dark-mode ? #FFFFFF1E : #0F172A18)));
+                                        background: root.sub-surface;
+
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            padding-top: 7px;
+                                            padding-bottom: 7px;
+                                            spacing: 8px;
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                horizontal-stretch: 0;
+
+                                                FluentIcon {
+                                                    name: root.localsend-receiver-state == "active"
+                                                        ? "wifi"
+                                                        : ((root.localsend-receiver-state == "port_in_use" || root.localsend-receiver-state == "error") ? "warning" : "info");
+                                                    icon-size: 13px;
+                                                    icon-color: root.localsend-receiver-state == "active"
+                                                        ? (root.dark-mode ? #34D399 : #059669)
+                                                        : (root.localsend-receiver-state == "port_in_use"
+                                                            ? (root.dark-mode ? #FBBF24 : #D97706)
+                                                            : (root.localsend-receiver-state == "error"
+                                                                ? (root.dark-mode ? #FCA5A5 : #B91C1C)
+                                                                : root.text-muted));
+                                                }
+                                            }
+
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                text: root.localsend-receiver-status != ""
+                                                    ? root.localsend-receiver-status
+                                                    : (root.is-en ? "Receiver stopped." : "Penerima nonaktif.");
+                                                color: root.localsend-receiver-state == "error"
+                                                    ? (root.dark-mode ? #FECACA : #991B1B)
+                                                    : root.text-primary;
+                                                font-size: 10.5px;
+                                                wrap: word-wrap;
+                                                vertical-alignment: center;
+                                            }
+
+                                            if root.localsend-receiver-state == "port_in_use" || root.localsend-receiver-state == "error" : VerticalLayout {
+                                                alignment: center;
+                                                horizontal-stretch: 0;
+
+                                                ActionBtn {
+                                                    width: 64px;
+                                                    btn-height: 24px;
+                                                    label-font-px: 10px;
+                                                    icon-name: "refresh";
+                                                    label: root.is-en ? "Retry" : "Ulang";
+                                                    dark-mode: root.dark-mode;
+                                                    clicked => { root.localsend-set-receiver-enabled(true); }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        height: 32px;
+                                        border-radius: 16px;
+                                        background: root.seg-track;
+                                        HorizontalLayout {
+                                            padding: 3px;
+                                            spacing: 3px;
+                                            SegPill {
+                                                label: root.is-en ? "Ask First" : "Tanya Dulu";
+                                                pill-height: 26px;
+                                                font-px: 11px;
+                                                active: !root.localsend-quick-save;
+                                                dark-mode: root.dark-mode;
+                                                clicked => { root.localsend-set-quick-save(false); }
+                                            }
+                                            SegPill {
+                                                label: root.is-en ? "Quick Save" : "Otomatis";
+                                                icon-name: "check";
+                                                pill-height: 26px;
+                                                font-px: 11px;
+                                                active: root.localsend-quick-save;
+                                                dark-mode: root.dark-mode;
+                                                clicked => { root.localsend-set-quick-save(true); }
+                                            }
+                                        }
+                                    }
+
+                                    Rectangle {
+                                        clip: true;
+                                        border-radius: 9px;
+                                        border-width: 1px;
+                                        border-color: root.dark-mode ? #FFFFFF1F : #0F172A1A;
+                                        background: root.sub-surface;
+
+                                        VerticalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            padding-top: 8px;
+                                            padding-bottom: 8px;
+                                            spacing: 6px;
+
+                                            Text {
+                                                text: root.is-en ? "Save Folder" : "Folder Simpan";
+                                                color: root.text-muted;
+                                                font-size: 10px;
+                                                font-weight: 600;
+                                            }
+
+                                            Text {
+                                                text: root.localsend-receive-dir;
+                                                color: root.text-primary;
+                                                font-size: 10.5px;
+                                                overflow: elide;
+                                            }
+
+                                            HorizontalLayout {
+                                                spacing: 6px;
+
+                                                ActionBtn {
+                                                    horizontal-stretch: 1;
+                                                    btn-height: 28px;
+                                                    label-font-px: 10.5px;
+                                                    icon-name: "save-floppy";
+                                                    label: root.is-en ? "Change Folder..." : "Ubah Folder...";
+                                                    dark-mode: root.dark-mode;
+                                                    clicked => { root.localsend-pick-receive-dir(); }
+                                                }
+
+                                                ActionBtn {
+                                                    horizontal-stretch: 1;
+                                                    btn-height: 28px;
+                                                    label-font-px: 10.5px;
+                                                    icon-name: "tray";
+                                                    label: root.is-en ? "Open Folder" : "Buka Folder";
+                                                    dark-mode: root.dark-mode;
+                                                    clicked => { root.localsend-open-receive-dir(); }
+                                                }
+                                            }
+                                        }
+                                    }
+
+                                    if root.localsend-portable-mode || root.localsend-receiver-state == "port_in_use" : Rectangle {
+                                        clip: true;
+                                        border-radius: 8px;
+                                        border-width: 1px;
+                                        border-color: root.dark-mode ? #FFFFFF1C : #0F172A18;
+                                        background: root.sub-surface;
+
+                                        HorizontalLayout {
+                                            padding-left: 9px;
+                                            padding-right: 9px;
+                                            padding-top: 7px;
+                                            padding-bottom: 7px;
+                                            spacing: 7px;
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                horizontal-stretch: 0;
+
+                                                FluentIcon {
+                                                    name: "info";
+                                                    icon-size: 12px;
+                                                    icon-color: root.dark-mode ? #7DD3FC : #0284C7;
+                                                }
+                                            }
+
+                                            Text {
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                text: root.localsend-receiver-state == "port_in_use"
+                                                    ? (root.is-en
+                                                        ? "Port 53317 is used by another app. Close LocalSend PC, then click Retry."
+                                                        : "Port 53317 sedang dipakai aplikasi lain. Tutup LocalSend PC, lalu klik Ulang.")
+                                                    : (root.is-en
+                                                        ? "Portable mode: allow port 53317 when Windows Security Alert appears."
+                                                        : "Mode Portable: klik Izinkan akses jika Windows Security Alert muncul untuk port 53317.");
+                                                color: root.text-muted;
+                                                font-size: 10px;
+                                                wrap: word-wrap;
+                                            }
+                                        }
+                                    }
+                                }
+
+                                // CARD 5: RIWAYAT TRANSFER SESI INI (MAKS 5 ENTRI, ZERO-PII)
+                                DrawerCard {
+                                    title: root.is-en ? "SESSION TRANSFER HISTORY" : "RIWAYAT TRANSFER SESI INI";
+                                    dark-mode: root.dark-mode;
+
+                                    if root.localsend-history.length == 0 : Text {
+                                        text: root.is-en
+                                            ? "No files sent in this session yet."
+                                            : "Belum ada transfer file pada sesi ini.";
+                                        color: root.text-muted;
+                                        font-size: 10.5px;
+                                        wrap: word-wrap;
+                                    }
+
+                                    for h[idx] in root.localsend-history : Rectangle {
+                                        clip: true;
+                                        border-radius: 8px;
+                                        border-width: 1px;
+                                        border-color: h.status == "ok"
+                                            ? #10B98155
+                                            : (h.status == "error" ? #EF444455 : (root.dark-mode ? #FFFFFF1E : #0F172A18));
+                                        background: root.sub-surface;
+
+                                        HorizontalLayout {
+                                            padding-left: 10px;
+                                            padding-right: 10px;
+                                            padding-top: 8px;
+                                            padding-bottom: 8px;
+                                            spacing: 8px;
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                horizontal-stretch: 0;
+
+                                                FluentIcon {
+                                                    name: h.status == "ok" ? "check" : "warning";
+                                                    icon-size: 12px;
+                                                    icon-color: h.status == "ok"
+                                                        ? (root.dark-mode ? #34D399 : #059669)
+                                                        : (root.dark-mode ? #FCA5A5 : #B91C1C);
+                                                }
+                                            }
+
+                                            VerticalLayout {
+                                                horizontal-stretch: 1;
+                                                min-width: 0px;
+                                                spacing: 3px;
+                                                Text {
+                                                    text: h.summary;
+                                                    color: root.text-primary;
+                                                    font-size: 11px;
+                                                    font-weight: 600;
+                                                    overflow: elide;
+                                                }
+                                                Text {
+                                                    text: h.detail;
+                                                    color: root.text-muted;
+                                                    font-size: 10px;
+                                                    wrap: word-wrap;
+                                                }
+                                            }
+
+                                            VerticalLayout {
+                                                alignment: center;
+                                                horizontal-stretch: 0;
+
+                                                Text {
+                                                    text: h.time-label;
+                                                    color: root.text-muted;
+                                                    font-size: 10px;
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+
+                            if localsend-drawer-flick.content-height > localsend-drawer-flick.height + 2px : Rectangle {
+                                x: localsend-drawer-flick.width - 5px;
+                                width: 3px;
+                                height: max(28px, (localsend-drawer-flick.height - 12px) * (localsend-drawer-flick.height / max(1px, localsend-drawer-flick.content-height)));
+                                y: -localsend-drawer-flick.content-y + 6px + clamp((-localsend-drawer-flick.content-y) / max(1px, localsend-drawer-flick.content-height - localsend-drawer-flick.height), 0.0, 1.0) * max(0px, (localsend-drawer-flick.height - 12px) - self.height);
+                                border-radius: 1.5px;
+                                background: root.dark-mode ? #FFFFFF44 : #0F172A38;
                             }
                         }
                     }

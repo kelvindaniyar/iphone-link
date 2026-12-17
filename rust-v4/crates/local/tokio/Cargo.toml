@@ -1,0 +1,16 @@
+[package]
+name = "tokio"
+version = "1.43.0"
+edition = "2021"
+description = "Lightweight pure-std async runtime & networking shim compatible with iPhone Link Rust crates."
+
+[features]
+default = []
+rt = []
+rt-multi-thread = ["rt"]
+macros = []
+net = []
+sync = []
+time = []
+io-util = []
+fs = []

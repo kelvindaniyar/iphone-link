@@ -1,0 +1,8 @@
+[package]
+name = "serde_json"
+version = "1.0.133"
+edition = "2021"
+description = "Pure-std JSON parser, builder, and serializer for iPhone Link Rust crates."
+
+[dependencies]
+serde = { version = "1.0.215", path = "../serde" }

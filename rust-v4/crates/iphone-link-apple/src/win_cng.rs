@@ -107,6 +107,66 @@ mod native {
             cb_buffer: u32,
             dw_flags: u32,
         ) -> i32;
+        fn BCryptGenerateKeyPair(
+            h_algorithm: *mut c_void,
+            ph_key: *mut *mut c_void,
+            dw_length: u32,
+            dw_flags: u32,
+        ) -> i32;
+        fn BCryptFinalizeKeyPair(h_key: *mut c_void, dw_flags: u32) -> i32;
+        fn BCryptExportKey(
+            h_key: *mut c_void,
+            h_export_key: *mut c_void,
+            psz_blob_type: *const u16,
+            pb_output: *mut u8,
+            cb_output: u32,
+            pcb_result: *mut u32,
+            dw_flags: u32,
+        ) -> i32;
+        fn BCryptSignHash(
+            h_key: *mut c_void,
+            p_padding_info: *mut c_void,
+            pb_input: *mut u8,
+            cb_input: u32,
+            pb_output: *mut u8,
+            cb_output: u32,
+            pcb_result: *mut u32,
+            dw_flags: u32,
+        ) -> i32;
+        fn BCryptImportKeyPair(
+            h_algorithm: *mut c_void,
+            h_import_key: *mut c_void,
+            psz_blob_type: *const u16,
+            ph_key: *mut *mut c_void,
+            pb_input: *mut u8,
+            cb_input: u32,
+            dw_flags: u32,
+        ) -> i32;
+        fn BCryptVerifySignature(
+            h_key: *mut c_void,
+            p_padding_info: *mut c_void,
+            pb_hash: *mut u8,
+            cb_hash: u32,
+            pb_signature: *mut u8,
+            cb_signature: u32,
+            dw_flags: u32,
+        ) -> i32;
+        fn BCryptSecretAgreement(
+            h_priv_key: *mut c_void,
+            h_pub_key: *mut c_void,
+            ph_agreed_secret: *mut *mut c_void,
+            dw_flags: u32,
+        ) -> i32;
+        fn BCryptDeriveKey(
+            h_shared_secret: *mut c_void,
+            pwsz_kdf: *const u16,
+            p_parameter_list: *mut c_void,
+            pb_derived_key: *mut u8,
+            cb_derived_key: u32,
+            pcb_result: *mut u32,
+            dw_flags: u32,
+        ) -> i32;
+        fn BCryptDestroySecret(h_secret: *mut c_void) -> i32;
     }
 
     fn wide_nul(s: &str) -> Vec<u16> {
@@ -196,6 +256,18 @@ mod native {
         let mut out = [0u8; 64];
         let _ = hash_one_shot("SHA512", Some(key), chunks, &mut out);
         out
+    }
+
+    pub fn sha384_chunks(chunks: &[&[u8]]) -> Result<[u8; 48], String> {
+        let mut out = [0u8; 48];
+        hash_one_shot("SHA384", None, chunks, &mut out)?;
+        Ok(out)
+    }
+
+    pub fn hmac_sha384_chunks(key: &[u8], chunks: &[&[u8]]) -> Result<[u8; 48], String> {
+        let mut out = [0u8; 48];
+        hash_one_shot("SHA384", Some(key), chunks, &mut out)?;
+        Ok(out)
     }
 
     pub struct AesGcmKey {
@@ -739,12 +811,548 @@ mod native {
         let cbc = Aes128CbcKey::new(key)?;
         cbc.decrypt_in_place(iv, data)
     }
+
+    const BCRYPT_ECDSA_PUBLIC_P256_MAGIC: u32 = 0x3153_4345;
+    const NTSTATUS_INVALID_SIGNATURE: i32 = 0xC000_A000u32 as i32;
+
+    fn encode_der_pos_uint_be(comp: &[u8], out: &mut Vec<u8>) {
+        let mut idx = 0usize;
+        while idx + 1 < comp.len() && comp[idx] == 0 {
+            idx += 1;
+        }
+        let trimmed = &comp[idx..];
+        let need_pad = (trimmed[0] & 0x80) != 0;
+        out.push(0x02);
+        out.push((trimmed.len() + usize::from(need_pad)) as u8);
+        if need_pad {
+            out.push(0x00);
+        }
+        out.extend_from_slice(trimmed);
+    }
+
+    fn decode_der_pos_uint_be(buf: &[u8], pos: &mut usize) -> Result<[u8; 32], String> {
+        if *pos + 2 > buf.len() || buf[*pos] != 0x02 {
+            return Err("Invalid ECDSA DER INTEGER tag".to_string());
+        }
+        let len = buf[*pos + 1] as usize;
+        *pos += 2;
+        if len == 0 || *pos + len > buf.len() {
+            return Err("Invalid ECDSA DER INTEGER length".to_string());
+        }
+        let raw = &buf[*pos..*pos + len];
+        *pos += len;
+        if (raw[0] & 0x80) != 0 {
+            return Err("ECDSA DER INTEGER cannot be negative".to_string());
+        }
+        let val = if raw.len() > 1 && raw[0] == 0x00 {
+            if (raw[1] & 0x80) == 0 {
+                return Err("Non-canonical leading zero in ECDSA DER INTEGER".to_string());
+            }
+            &raw[1..]
+        } else {
+            raw
+        };
+        if val.len() > 32 {
+            return Err("ECDSA DER INTEGER exceeds P-256 32 bytes".to_string());
+        }
+        let mut out = [0u8; 32];
+        out[32 - val.len()..].copy_from_slice(val);
+        Ok(out)
+    }
+
+    /// Encodes a 64-byte big-endian `(r || s)` P-256 signature to canonical ASN.1 DER.
+    pub fn encode_ecdsa_rs_to_der(raw_rs: &[u8; 64]) -> Vec<u8> {
+        let mut inner = Vec::with_capacity(70);
+        encode_der_pos_uint_be(&raw_rs[..32], &mut inner);
+        encode_der_pos_uint_be(&raw_rs[32..], &mut inner);
+        let mut out = Vec::with_capacity(2 + inner.len());
+        out.push(0x30);
+        out.push(inner.len() as u8);
+        out.extend_from_slice(&inner);
+        out
+    }
+
+    /// Decodes a canonical ASN.1 DER ECDSA P-256 signature back to raw 64-byte `(r || s)`.
+    pub fn decode_ecdsa_der_to_rs(der: &[u8]) -> Result<[u8; 64], String> {
+        if der.len() < 8 || der[0] != 0x30 {
+            return Err("Invalid ECDSA DER SEQUENCE header".to_string());
+        }
+        let (seq_len, mut pos) = if der[1] < 0x80 {
+            (der[1] as usize, 2usize)
+        } else if der[1] == 0x81 && der.len() >= 3 {
+            (der[2] as usize, 3usize)
+        } else {
+            return Err("Invalid ECDSA DER SEQUENCE length".to_string());
+        };
+        if pos + seq_len != der.len() {
+            return Err("ECDSA DER length does not match input slice".to_string());
+        }
+        let r = decode_der_pos_uint_be(der, &mut pos)?;
+        let s = decode_der_pos_uint_be(der, &mut pos)?;
+        if pos != der.len() {
+            return Err("Trailing bytes after ECDSA DER signature".to_string());
+        }
+        let mut out = [0u8; 64];
+        out[..32].copy_from_slice(&r);
+        out[32..].copy_from_slice(&s);
+        Ok(out)
+    }
+
+    struct EcdsaP256Handles {
+        h_alg: *mut c_void,
+        h_key: *mut c_void,
+    }
+
+    // SAFETY: CNG ECDSA_P256 algorithm and finalized key handles have no thread affinity and are
+    // only accessed under exclusive synchronization (`Mutex` or single-owner verification stack).
+    unsafe impl Send for EcdsaP256Handles {}
+
+    impl Drop for EcdsaP256Handles {
+        fn drop(&mut self) {
+            // SAFETY: `h_key` and `h_alg` were created by `BCryptGenerateKeyPair`/`BCryptImportKeyPair`
+            // and `BCryptOpenAlgorithmProvider`, destroyed in reverse order once per non-null handle.
+            unsafe {
+                if !self.h_key.is_null() {
+                    BCryptDestroyKey(self.h_key);
+                }
+                if !self.h_alg.is_null() {
+                    BCryptCloseAlgorithmProvider(self.h_alg, 0);
+                }
+            }
+        }
+    }
+
+    const BCRYPT_ECDH_PUBLIC_P256_MAGIC: u32 = 0x314B_4345; // "ECK1"
+
+    struct TransientKeyGuard(*mut c_void);
+
+    impl Drop for TransientKeyGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` is an active CNG key handle created by `BCryptImportKeyPair`.
+                unsafe {
+                    BCryptDestroyKey(self.0);
+                }
+            }
+        }
+    }
+
+    struct SecretHandleGuard(*mut c_void);
+
+    impl Drop for SecretHandleGuard {
+        fn drop(&mut self) {
+            if !self.0.is_null() {
+                // SAFETY: `self.0` is an active CNG secret agreement handle created by `BCryptSecretAgreement`.
+                unsafe {
+                    BCryptDestroySecret(self.0);
+                }
+            }
+        }
+    }
+
+    fn generate_p256_keypair_handles(
+        alg_name: &str,
+        expected_magic: u32,
+    ) -> Result<(EcdsaP256Handles, [u8; 65]), String> {
+        let alg_w = wide_nul(alg_name);
+        let mut h_alg: *mut c_void = ptr::null_mut();
+        // SAFETY: passes valid NUL-terminated algorithm name and receives new CNG provider handle.
+        let st_open =
+            unsafe { BCryptOpenAlgorithmProvider(&mut h_alg, alg_w.as_ptr(), ptr::null(), 0) };
+        if st_open != 0 || h_alg.is_null() {
+            return Err(format!(
+                "BCryptOpenAlgorithmProvider({alg_name}) failed: 0x{:08x}",
+                st_open as u32
+            ));
+        }
+        let mut h_key: *mut c_void = ptr::null_mut();
+        // SAFETY: `h_alg` is an open P-256 provider receiving a new 256-bit keypair handle.
+        let st_gen = unsafe { BCryptGenerateKeyPair(h_alg, &mut h_key, 256, 0) };
+        if st_gen != 0 || h_key.is_null() {
+            // SAFETY: cleanup provider handle after failed `BCryptGenerateKeyPair`.
+            unsafe { BCryptCloseAlgorithmProvider(h_alg, 0) };
+            return Err(format!(
+                "BCryptGenerateKeyPair({alg_name}) failed: 0x{:08x}",
+                st_gen as u32
+            ));
+        }
+        let handles = EcdsaP256Handles { h_alg, h_key };
+        // SAFETY: finalizes freshly generated `h_key` before exporting or signing/agreeing.
+        let st_fin = unsafe { BCryptFinalizeKeyPair(handles.h_key, 0) };
+        if st_fin != 0 {
+            return Err(format!(
+                "BCryptFinalizeKeyPair({alg_name}) failed: 0x{:08x}",
+                st_fin as u32
+            ));
+        }
+
+        let blob_w = wide_nul("ECCPUBLICBLOB");
+        let mut blob_len: u32 = 0;
+        // SAFETY: pass-1 size query with null output writes only required byte length into `blob_len`.
+        let st_sz = unsafe {
+            BCryptExportKey(
+                handles.h_key,
+                ptr::null_mut(),
+                blob_w.as_ptr(),
+                ptr::null_mut(),
+                0,
+                &mut blob_len,
+                0,
+            )
+        };
+        if st_sz != 0 || blob_len != 72 {
+            return Err(format!(
+                "BCryptExportKey({alg_name} ECCPUBLICBLOB size) unexpected: status=0x{:08x} len={blob_len}",
+                st_sz as u32
+            ));
+        }
+
+        let mut blob = [0u8; 72];
+        let mut written: u32 = 0;
+        // SAFETY: `blob` is an exact 72-byte writable buffer matching `blob_len`.
+        let st_exp = unsafe {
+            BCryptExportKey(
+                handles.h_key,
+                ptr::null_mut(),
+                blob_w.as_ptr(),
+                blob.as_mut_ptr(),
+                72,
+                &mut written,
+                0,
+            )
+        };
+        if st_exp != 0 || written != 72 {
+            return Err(format!(
+                "BCryptExportKey({alg_name} ECCPUBLICBLOB) failed: 0x{:08x} written={written}",
+                st_exp as u32
+            ));
+        }
+        let magic = u32::from_le_bytes([blob[0], blob[1], blob[2], blob[3]]);
+        let cb_key = u32::from_le_bytes([blob[4], blob[5], blob[6], blob[7]]);
+        if magic != expected_magic || cb_key != 32 {
+            return Err(format!(
+                "Unexpected ECCPUBLICBLOB header for {alg_name}: magic=0x{magic:08x} cb_key={cb_key}"
+            ));
+        }
+        let mut sec1 = [0u8; 65];
+        sec1[0] = 0x04;
+        sec1[1..33].copy_from_slice(&blob[8..40]);
+        sec1[33..65].copy_from_slice(&blob[40..72]);
+        Ok((handles, sec1))
+    }
+
+    /// Ephemeral Windows CNG `ECDH_P256` keypair for TLS 1.3 `secp256r1` key exchange.
+    pub struct EcdhP256KeyPair {
+        public_key_sec1: [u8; 65],
+        handles: std::sync::Mutex<EcdsaP256Handles>,
+    }
+
+    impl EcdhP256KeyPair {
+        /// Generates an ephemeral `ECDH_P256` keypair and exports SEC1 uncompressed public key.
+        pub fn generate() -> Result<Self, String> {
+            let (handles, sec1) =
+                generate_p256_keypair_handles("ECDH_P256", BCRYPT_ECDH_PUBLIC_P256_MAGIC)?;
+            Ok(Self {
+                public_key_sec1: sec1,
+                handles: std::sync::Mutex::new(handles),
+            })
+        }
+
+        pub fn public_key_sec1(&self) -> &[u8; 65] {
+            &self.public_key_sec1
+        }
+
+        /// Computes raw 32-byte big-endian ECDH P-256 shared secret via `BCRYPT_KDF_RAW_SECRET`.
+        pub fn agree_shared_secret(&self, peer_sec1: &[u8]) -> Result<[u8; 32], String> {
+            if peer_sec1.len() != 65 || peer_sec1[0] != 0x04 {
+                return Err("Invalid SEC1 uncompressed ECDH P-256 peer key".to_string());
+            }
+            if peer_sec1[1..].iter().all(|&b| b == 0) {
+                return Err("Degenerate zero ECDH P-256 peer point".to_string());
+            }
+            let mut blob = [0u8; 72];
+            blob[0..4].copy_from_slice(&BCRYPT_ECDH_PUBLIC_P256_MAGIC.to_le_bytes());
+            blob[4..8].copy_from_slice(&32u32.to_le_bytes());
+            blob[8..40].copy_from_slice(&peer_sec1[1..33]);
+            blob[40..72].copy_from_slice(&peer_sec1[33..65]);
+
+            let blob_w = wide_nul("ECCPUBLICBLOB");
+            // Windows SDK `bcrypt.h:94` defines `#define BCRYPT_KDF_RAW_SECRET L"TRUNCATE"`.
+            const BCRYPT_KDF_RAW_SECRET: &str = "TRUNCATE";
+            let kdf_w = wide_nul(BCRYPT_KDF_RAW_SECRET);
+            let guard = self
+                .handles
+                .lock()
+                .map_err(|_| "ECDH P-256 keypair mutex poisoned".to_string())?;
+            let mut peer_h_key: *mut c_void = ptr::null_mut();
+            // SAFETY: imports validated 72-byte `ECCPUBLICBLOB` into `guard.h_alg`; cleaned up via `TransientKeyGuard`.
+            let st_imp = unsafe {
+                BCryptImportKeyPair(
+                    guard.h_alg,
+                    ptr::null_mut(),
+                    blob_w.as_ptr(),
+                    &mut peer_h_key,
+                    blob.as_mut_ptr(),
+                    72,
+                    0,
+                )
+            };
+            if st_imp != 0 || peer_h_key.is_null() {
+                return Err(format!(
+                    "BCryptImportKeyPair(ECDH_P256 peer) failed: 0x{:08x}",
+                    st_imp as u32
+                ));
+            }
+            let _peer_guard = TransientKeyGuard(peer_h_key);
+
+            let mut h_secret: *mut c_void = ptr::null_mut();
+            // SAFETY: both `guard.h_key` and `_peer_guard.0` belong to active `ECDH_P256` provider `guard.h_alg`.
+            let st_agr = unsafe { BCryptSecretAgreement(guard.h_key, peer_h_key, &mut h_secret, 0) };
+            if st_agr != 0 || h_secret.is_null() {
+                return Err(format!(
+                    "BCryptSecretAgreement(ECDH_P256) failed: 0x{:08x}",
+                    st_agr as u32
+                ));
+            }
+            let _secret_guard = SecretHandleGuard(h_secret);
+
+            let mut raw = [0u8; 32];
+            let mut derived_len: u32 = 0;
+            // SAFETY: `BCRYPT_KDF_RAW_SECRET` (`L"TRUNCATE"` per SDK `bcrypt.h`) accepts
+            // `p_parameter_list = null_mut()` and writes 32-byte little-endian secret into `raw`.
+            let st_der = unsafe {
+                BCryptDeriveKey(
+                    h_secret,
+                    kdf_w.as_ptr(),
+                    ptr::null_mut(),
+                    raw.as_mut_ptr(),
+                    32,
+                    &mut derived_len,
+                    0,
+                )
+            };
+            if st_der != 0 || derived_len != 32 {
+                return Err(format!(
+                    "BCryptDeriveKey(BCRYPT_KDF_RAW_SECRET) failed: 0x{:08x} len={derived_len}",
+                    st_der as u32
+                ));
+            }
+            // Windows CNG `BCRYPT_KDF_RAW_SECRET` outputs little-endian; reverse to SEC1 big-endian.
+            raw.reverse();
+            if raw.iter().all(|&b| b == 0) {
+                return Err("ECDH P-256 derived all-zero secret".to_string());
+            }
+            Ok(raw)
+        }
+
+        #[cfg(test)]
+        pub(crate) fn derive_kdf_hash_sha256_for_test(&self, peer_sec1: &[u8]) -> Result<[u8; 32], String> {
+            #[repr(C)]
+            struct BCryptBuffer {
+                cb_buffer: u32,
+                buffer_type: u32,
+                pv_buffer: *mut c_void,
+            }
+            #[repr(C)]
+            struct BCryptBufferDesc {
+                ul_version: u32,
+                c_buffers: u32,
+                p_buffers: *mut BCryptBuffer,
+            }
+            let mut blob = [0u8; 72];
+            blob[0..4].copy_from_slice(&BCRYPT_ECDH_PUBLIC_P256_MAGIC.to_le_bytes());
+            blob[4..8].copy_from_slice(&32u32.to_le_bytes());
+            blob[8..40].copy_from_slice(&peer_sec1[1..33]);
+            blob[40..72].copy_from_slice(&peer_sec1[33..65]);
+            let blob_w = wide_nul("ECCPUBLICBLOB");
+            let kdf_w = wide_nul("HASH");
+            let mut alg_sha256 = wide_nul("SHA256");
+            let mut buf = BCryptBuffer {
+                cb_buffer: (alg_sha256.len() * 2) as u32,
+                buffer_type: 0, // KDF_HASH_ALGORITHM
+                pv_buffer: alg_sha256.as_mut_ptr().cast::<c_void>(),
+            };
+            let mut desc = BCryptBufferDesc {
+                ul_version: 0,
+                c_buffers: 1,
+                p_buffers: &mut buf,
+            };
+            let guard = self.handles.lock().map_err(|_| "poisoned".to_string())?;
+            let mut peer_h_key: *mut c_void = ptr::null_mut();
+            // SAFETY: test helper importing valid 72-byte ECCPUBLICBLOB.
+            let st_imp = unsafe {
+                BCryptImportKeyPair(guard.h_alg, ptr::null_mut(), blob_w.as_ptr(), &mut peer_h_key, blob.as_mut_ptr(), 72, 0)
+            };
+            if st_imp != 0 {
+                return Err(format!("imp failed: 0x{:08x}", st_imp as u32));
+            }
+            let _peer_guard = TransientKeyGuard(peer_h_key);
+            let mut h_secret: *mut c_void = ptr::null_mut();
+            // SAFETY: test helper secret agreement.
+            let st_agr = unsafe { BCryptSecretAgreement(guard.h_key, peer_h_key, &mut h_secret, 0) };
+            if st_agr != 0 {
+                return Err(format!("agr failed: 0x{:08x}", st_agr as u32));
+            }
+            let _secret_guard = SecretHandleGuard(h_secret);
+            let mut out = [0u8; 32];
+            let mut out_len = 0u32;
+            // SAFETY: test helper deriving `BCRYPT_KDF_HASH` ("HASH", KDF_HASH_ALGORITHM="SHA256").
+            let st_der = unsafe {
+                BCryptDeriveKey(
+                    h_secret,
+                    kdf_w.as_ptr(),
+                    (&mut desc as *mut BCryptBufferDesc).cast::<c_void>(),
+                    out.as_mut_ptr(),
+                    32,
+                    &mut out_len,
+                    0,
+                )
+            };
+            if st_der != 0 || out_len != 32 {
+                return Err(format!("hash der failed: 0x{:08x}", st_der as u32));
+            }
+            Ok(out)
+        }
+    }
+
+    /// Thread-safe ephemeral Windows CNG `ECDSA_P256` keypair for TLS 1.3 client authentication.
+    pub struct EcdsaP256KeyPair {
+        public_key_sec1: [u8; 65],
+        handles: std::sync::Mutex<EcdsaP256Handles>,
+    }
+
+    impl EcdsaP256KeyPair {
+        /// Generates and finalizes a new `ECDSA_P256` keypair and exports SEC1 uncompressed pubkey.
+        pub fn generate() -> Result<Self, String> {
+            let (handles, sec1) =
+                generate_p256_keypair_handles("ECDSA_P256", BCRYPT_ECDSA_PUBLIC_P256_MAGIC)?;
+            Ok(Self {
+                public_key_sec1: sec1,
+                handles: std::sync::Mutex::new(handles),
+            })
+        }
+
+        pub fn public_key_sec1(&self) -> &[u8; 65] {
+            &self.public_key_sec1
+        }
+
+        /// Signs a 32-byte SHA-256 digest and returns canonical ASN.1 DER `SEQUENCE { INTEGER r, INTEGER s }`.
+        pub fn sign_sha256_der(&self, digest32: &[u8; 32]) -> Result<Vec<u8>, String> {
+            let mut hash_in = *digest32;
+            let mut raw_rs = [0u8; 64];
+            let mut sig_len: u32 = 0;
+            let guard = self
+                .handles
+                .lock()
+                .map_err(|_| "ECDSA P-256 keypair mutex poisoned".to_string())?;
+            // SAFETY: `guard.h_key` is a finalized ECDSA_P256 private key; `hash_in` is 32 bytes and
+            // `raw_rs` has 64 writable bytes for `(r || s)` with `p_padding_info = null_mut()` (`dwFlags = 0`).
+            let st = unsafe {
+                BCryptSignHash(
+                    guard.h_key,
+                    ptr::null_mut(),
+                    hash_in.as_mut_ptr(),
+                    32,
+                    raw_rs.as_mut_ptr(),
+                    64,
+                    &mut sig_len,
+                    0,
+                )
+            };
+            drop(guard);
+            if st != 0 || sig_len != 64 {
+                return Err(format!(
+                    "BCryptSignHash(ECDSA_P256) failed: 0x{:08x} sig_len={sig_len}",
+                    st as u32
+                ));
+            }
+            Ok(encode_ecdsa_rs_to_der(&raw_rs))
+        }
+    }
+
+    /// Verifies a canonical ASN.1 DER ECDSA P-256 signature against a 65-byte SEC1 uncompressed public key.
+    pub fn verify_ecdsa_p256_der(
+        pubkey_sec1: &[u8],
+        digest32: &[u8; 32],
+        der_sig: &[u8],
+    ) -> Result<bool, String> {
+        if pubkey_sec1.len() != 65 || pubkey_sec1[0] != 0x04 {
+            return Err("Invalid SEC1 uncompressed P-256 public key".to_string());
+        }
+        let mut raw_rs = decode_ecdsa_der_to_rs(der_sig)?;
+        let mut blob = [0u8; 72];
+        blob[0..4].copy_from_slice(&BCRYPT_ECDSA_PUBLIC_P256_MAGIC.to_le_bytes());
+        blob[4..8].copy_from_slice(&32u32.to_le_bytes());
+        blob[8..40].copy_from_slice(&pubkey_sec1[1..33]);
+        blob[40..72].copy_from_slice(&pubkey_sec1[33..65]);
+
+        let alg_w = wide_nul("ECDSA_P256");
+        let mut h_alg: *mut c_void = ptr::null_mut();
+        // SAFETY: opens transient `"ECDSA_P256"` provider handle for verification.
+        let st_open =
+            unsafe { BCryptOpenAlgorithmProvider(&mut h_alg, alg_w.as_ptr(), ptr::null(), 0) };
+        if st_open != 0 || h_alg.is_null() {
+            return Err(format!(
+                "BCryptOpenAlgorithmProvider(ECDSA_P256 verify) failed: 0x{:08x}",
+                st_open as u32
+            ));
+        }
+
+        let blob_w = wide_nul("ECCPUBLICBLOB");
+        let mut h_key: *mut c_void = ptr::null_mut();
+        // SAFETY: imports validated 72-byte `ECCPUBLICBLOB` into `h_alg`; `h_key` cleaned by RAII guard.
+        let st_imp = unsafe {
+            BCryptImportKeyPair(
+                h_alg,
+                ptr::null_mut(),
+                blob_w.as_ptr(),
+                &mut h_key,
+                blob.as_mut_ptr(),
+                72,
+                0,
+            )
+        };
+        if st_imp != 0 || h_key.is_null() {
+            // SAFETY: closes provider handle when `BCryptImportKeyPair` fails.
+            unsafe { BCryptCloseAlgorithmProvider(h_alg, 0) };
+            return Err(format!(
+                "BCryptImportKeyPair(ECCPUBLICBLOB) failed: 0x{:08x}",
+                st_imp as u32
+            ));
+        }
+        let handles = EcdsaP256Handles { h_alg, h_key };
+        let mut hash_in = *digest32;
+        // SAFETY: verifies 64-byte `(r || s)` against 32-byte digest using imported public key `handles.h_key`.
+        let st_ver = unsafe {
+            BCryptVerifySignature(
+                handles.h_key,
+                ptr::null_mut(),
+                hash_in.as_mut_ptr(),
+                32,
+                raw_rs.as_mut_ptr(),
+                64,
+                0,
+            )
+        };
+        if st_ver == 0 {
+            Ok(true)
+        } else if st_ver == NTSTATUS_INVALID_SIGNATURE {
+            Ok(false)
+        } else {
+            Err(format!(
+                "BCryptVerifySignature(ECDSA_P256) failed: 0x{:08x}",
+                st_ver as u32
+            ))
+        }
+    }
 }
 
 #[cfg(windows)]
 pub use native::{
-    aes128_cbc_decrypt_in_place, fill_random, hmac_sha256_chunks, hmac_sha512_chunks,
-    sha256_chunks, sha512_chunks, Aes128CbcKey, Aes128Ctr, AesGcmKey,
+    aes128_cbc_decrypt_in_place, decode_ecdsa_der_to_rs, encode_ecdsa_rs_to_der, fill_random,
+    hmac_sha256_chunks, hmac_sha384_chunks, hmac_sha512_chunks, sha256_chunks, sha384_chunks,
+    sha512_chunks, verify_ecdsa_p256_der, Aes128CbcKey, Aes128Ctr, AesGcmKey, EcdhP256KeyPair,
+    EcdsaP256KeyPair,
 };
 
 pub fn sha256(data: &[u8]) -> [u8; 32] {
@@ -1023,5 +1631,101 @@ mod tests {
             "failed decrypt_into must truncate out back to old_len without dirty trailing bytes"
         );
         assert_eq!(out, expected);
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_tahap302_ecdsa_p256_keygen_export_sign_and_verify_der() {
+        // Test canonical DER INTEGER encoding edge vectors (MSB >= 0x80 padding and leading-zero trim)
+        let mut edge_rs = [0u8; 64];
+        edge_rs[0] = 0x80;
+        edge_rs[31] = 0x11;
+        edge_rs[32] = 0x00;
+        edge_rs[33] = 0x00;
+        edge_rs[63] = 0x07;
+        let edge_der = encode_ecdsa_rs_to_der(&edge_rs);
+        assert_eq!(edge_der[0], 0x30);
+        // First integer should have length 33 (0x00 prefix + 32 bytes), second length 1 (0x07)
+        assert_eq!(edge_der[2], 0x02);
+        assert_eq!(edge_der[3], 33);
+        assert_eq!(edge_der[4], 0x00);
+        assert_eq!(edge_der[5], 0x80);
+        assert_eq!(decode_ecdsa_der_to_rs(&edge_der).expect("roundtrip edge"), edge_rs);
+
+        let kp = EcdsaP256KeyPair::generate().expect("CNG ECDSA_P256 keygen");
+        let pk = kp.public_key_sec1();
+        assert_eq!(pk.len(), 65);
+        assert_eq!(pk[0], 0x04);
+
+        let mut saw_high_msb_pad = false;
+        for idx in 0u8..12u8 {
+            let digest = sha256(&[b"tahap302-ecdsa-msg-".as_slice(), &[idx]].concat());
+            let der_sig = kp.sign_sha256_der(&digest).expect("sign SHA-256");
+            let rs = decode_ecdsa_der_to_rs(&der_sig).expect("decode DER");
+            if (rs[0] & 0x80) != 0 || (rs[32] & 0x80) != 0 {
+                saw_high_msb_pad = true;
+            }
+            assert!(
+                verify_ecdsa_p256_der(pk, &digest, &der_sig).expect("verify ok"),
+                "valid ECDSA P-256 signature rejected at iter {idx}"
+            );
+
+            let mut bad_digest = digest;
+            bad_digest[0] ^= 0x01;
+            assert!(
+                !verify_ecdsa_p256_der(pk, &bad_digest, &der_sig).expect("verify wrong hash"),
+                "wrong digest must fail signature check"
+            );
+
+            let mut bad_rs = rs;
+            bad_rs[63] ^= 0x40;
+            let bad_der = encode_ecdsa_rs_to_der(&bad_rs);
+            assert!(
+                !verify_ecdsa_p256_der(pk, &digest, &bad_der).expect("verify wrong sig"),
+                "corrupted signature must fail verification"
+            );
+        }
+        assert!(
+            saw_high_msb_pad,
+            "expected at least one P-256 r/s component with MSB >= 0x80 across 12 signatures"
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn test_tahap303_ecdh_p256_win_cng_shared_secret_agreement_symmetric() {
+        let a = EcdhP256KeyPair::generate().expect("ECDH_P256 keypair A");
+        let b = EcdhP256KeyPair::generate().expect("ECDH_P256 keypair B");
+        let c = EcdhP256KeyPair::generate().expect("ECDH_P256 keypair C");
+
+        assert_eq!(a.public_key_sec1()[0], 0x04);
+        assert_eq!(b.public_key_sec1()[0], 0x04);
+
+        let ab = a.agree_shared_secret(b.public_key_sec1()).expect("A.agree(B)");
+        let ba = b.agree_shared_secret(a.public_key_sec1()).expect("B.agree(A)");
+        assert_eq!(ab, ba, "ECDH P-256 shared secret must be symmetric");
+        assert!(ab.iter().any(|&x| x != 0), "shared secret must be non-zero");
+
+        // Verify endianness reversal matches Windows CNG `BCRYPT_KDF_HASH(SHA256)` on big-endian X.
+        let cng_hash = a
+            .derive_kdf_hash_sha256_for_test(b.public_key_sec1())
+            .expect("BCRYPT_KDF_HASH(SHA256)");
+        assert_eq!(
+            sha256(&ab),
+            cng_hash,
+            "reversed RAW_SECRET must match big-endian X-coordinate hashed by BCRYPT_KDF_HASH"
+        );
+
+        let ac = a.agree_shared_secret(c.public_key_sec1()).expect("A.agree(C)");
+        assert_ne!(ab, ac, "distinct peer keys must yield distinct shared secrets");
+
+        // Reject invalid SEC1 encodings cleanly without panic or UB
+        assert!(a.agree_shared_secret(&[0x04u8; 64]).is_err());
+        let mut bad_prefix = *b.public_key_sec1();
+        bad_prefix[0] = 0x02;
+        assert!(a.agree_shared_secret(&bad_prefix).is_err());
+        let mut zero_point = [0u8; 65];
+        zero_point[0] = 0x04;
+        assert!(a.agree_shared_secret(&zero_point).is_err());
     }
 }

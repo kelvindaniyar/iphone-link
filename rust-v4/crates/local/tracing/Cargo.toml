@@ -1,0 +1,7 @@
+[package]
+name = "tracing"
+version = "0.1.41"
+edition = "2021"
+description = "Lightweight tracing facade for iPhone Link Pure Rust workspace."
+
+[dependencies]
