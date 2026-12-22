@@ -4289,6 +4289,44 @@ pub fn resolve_airplay_hid_rotation_deg(
     }
 }
 
+/// Optional user-configurable HID touch rotation offset (`0`, `90`, `180`, `270`).
+/// Reads `IPHONE_LINK_TOUCH_ROTATION_OFFSET` env var first, then `touchRotationOffsetDeg`
+/// in `user_settings.json`. Returns `None` when not explicitly overridden.
+pub fn configured_touch_rotation_offset_deg() -> Option<u32> {
+    static OFFSET_CACHE: std::sync::OnceLock<Option<u32>> = std::sync::OnceLock::new();
+    *OFFSET_CACHE.get_or_init(|| {
+        if let Ok(raw) = std::env::var("IPHONE_LINK_TOUCH_ROTATION_OFFSET") {
+            if let Ok(deg) = raw.trim().parse::<i32>() {
+                return Some(deg.rem_euclid(360) as u32);
+            }
+        }
+        let path = server_v4::user_settings_file_path();
+        if let Ok(text) = std::fs::read_to_string(&path) {
+            if let Ok(val) = serde_json::from_str(&text) {
+                if let Some(deg) = val.get("touchRotationOffsetDeg").and_then(|v| v.as_i64()) {
+                    return Some(deg.rem_euclid(360) as u32);
+                }
+            }
+        }
+        None
+    })
+}
+
+/// Returns `true` if the active profile or connected device model represents an iPad.
+#[inline]
+pub fn is_ipad_target(device_profile: &str, device_model_name: &str) -> bool {
+    device_profile.trim().eq_ignore_ascii_case("ipad")
+        || device_model_name.to_ascii_lowercase().contains("ipad")
+}
+
+/// Applies the HID touch rotation offset: explicit user override takes precedence,
+/// otherwise applies `+270°` for iPad devices (verified on `iPad14,3`) and `0°` for iPhone.
+#[inline]
+pub fn apply_touch_rotation_offset(hid_rot: u32, is_ipad: bool) -> u32 {
+    let offset = configured_touch_rotation_offset_deg().unwrap_or(if is_ipad { 270 } else { 0 });
+    (hid_rot + offset) % 360
+}
+
 /// Dispatches any of the 6 Side Drawer Hardware & System Gesture Keys via the exact proven
 /// Tahap 259 pipeline (`notifications` / `control_center` top edge `y=0` swipes + PLI,
 /// `lock` 25ms anti-Siri short tap, `mute` / `volume-up` / `volume-down` consumer HID),
@@ -8542,7 +8580,13 @@ pub fn run_native_ui(
                 }
                 (d, nl)
             };
-            let hid_rot = resolve_airplay_hid_rotation_deg(airplay_native_landscape, next_deg);
+            let hid_rot = apply_touch_rotation_offset(
+                resolve_airplay_hid_rotation_deg(airplay_native_landscape, next_deg),
+                is_ipad_target(
+                    u.get_device_profile().as_str(),
+                    u.get_device_model_name().as_str(),
+                ),
+            );
             u.set_rotation_deg(next_deg);
             u.set_is_landscape(next_land);
             hid::set_active_rotation_deg(hid_rot);
@@ -8856,7 +8900,13 @@ pub fn run_native_ui(
                 }
                 (nl, if nl { 270 } else { 0 })
             };
-            let hid_rot = resolve_airplay_hid_rotation_deg(airplay_native_landscape, next_deg);
+            let hid_rot = apply_touch_rotation_offset(
+                resolve_airplay_hid_rotation_deg(airplay_native_landscape, next_deg),
+                is_ipad_target(
+                    u.get_device_profile().as_str(),
+                    u.get_device_model_name().as_str(),
+                ),
+            );
             u.set_is_landscape(next_land);
             u.set_rotation_deg(next_deg);
             rot_c.store(hid_rot as u16, Ordering::SeqCst);
@@ -10697,9 +10747,12 @@ pub fn run_native_ui(
                     .as_ref()
                     .map(|p| p.telemetry())
                     .is_some_and(|t| t.width > t.height && t.height > 0);
-            let hid_rot_now = resolve_airplay_hid_rotation_deg(
-                ap_native_land_now,
-                u.get_rotation_deg(),
+            let hid_rot_now = apply_touch_rotation_offset(
+                resolve_airplay_hid_rotation_deg(ap_native_land_now, u.get_rotation_deg()),
+                is_ipad_target(
+                    u.get_device_profile().as_str(),
+                    u.get_device_model_name().as_str(),
+                ),
             ) as u16;
             rot_c.store(hid_rot_now, Ordering::Relaxed);
 
@@ -11539,9 +11592,15 @@ pub fn run_native_ui(
                         if u.get_is_landscape() != plan.is_landscape
                             || u.get_rotation_deg() != plan.video_rotation_deg
                         {
-                            let hid_rot = resolve_airplay_hid_rotation_deg(
-                                tel.width > tel.height && tel.height > 0,
-                                plan.video_rotation_deg,
+                            let hid_rot = apply_touch_rotation_offset(
+                                resolve_airplay_hid_rotation_deg(
+                                    tel.width > tel.height && tel.height > 0,
+                                    plan.video_rotation_deg,
+                                ),
+                                is_ipad_target(
+                                    u.get_device_profile().as_str(),
+                                    u.get_device_model_name().as_str(),
+                                ),
                             );
                             u.set_is_landscape(plan.is_landscape);
                             u.set_rotation_deg(plan.video_rotation_deg);
@@ -11560,11 +11619,18 @@ pub fn run_native_ui(
                         if u.get_is_landscape() != want_land
                             || u.get_rotation_deg() != i32::from(new_deg)
                         {
+                            let hid_rot = apply_touch_rotation_offset(
+                                u32::from(new_deg),
+                                is_ipad_target(
+                                    u.get_device_profile().as_str(),
+                                    u.get_device_model_name().as_str(),
+                                ),
+                            );
                             u.set_is_landscape(want_land);
                             u.set_rotation_deg(i32::from(new_deg));
-                            rot_c.store(new_deg, Ordering::SeqCst);
-                            hid::set_active_rotation_deg(u32::from(new_deg));
-                            router_c.update_config(|c| c.rotation_deg = u32::from(new_deg));
+                            rot_c.store(hid_rot as u16, Ordering::SeqCst);
+                            hid::set_active_rotation_deg(hid_rot);
+                            router_c.update_config(|c| c.rotation_deg = hid_rot);
                             p.set_rotation(new_deg);
                             p.set_window_landscape(want_land);
                             if !u.get_is_fullscreen() && hwnd != 0 {
@@ -11583,11 +11649,18 @@ pub fn run_native_ui(
                         || ap_manual_rc.replace(false)
                         || (!airplay_active && u.get_rotation_deg() != 0))
                 {
+                    let hid_rot = apply_touch_rotation_offset(
+                        0,
+                        is_ipad_target(
+                            u.get_device_profile().as_str(),
+                            u.get_device_model_name().as_str(),
+                        ),
+                    );
                     u.set_is_landscape(false);
                     u.set_rotation_deg(0);
-                    rot_c.store(0, Ordering::SeqCst);
-                    hid::set_active_rotation_deg(0);
-                    router_c.update_config(|c| c.rotation_deg = 0);
+                    rot_c.store(hid_rot as u16, Ordering::SeqCst);
+                    hid::set_active_rotation_deg(hid_rot);
+                    router_c.update_config(|c| c.rotation_deg = hid_rot);
                     p.set_rotation(0);
                     if !u.get_is_fullscreen() && hwnd != 0 {
                         let (lw, lh) = compute_native_window_target_logical_size_for_profile(
